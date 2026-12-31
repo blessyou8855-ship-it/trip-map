@@ -1,4 +1,5 @@
 import { db, locate, inKorea, daysOf, dateText, folderName, kst, readTimeline, makeBackup, readBackup } from './store.js';
+import { goodUrl, ready, hello, push, pull } from './sync.js';
 import { TravelMap, HOME } from './map.js';
 
 const $ = id => document.getElementById(id);
@@ -113,12 +114,14 @@ async function showList(only) {
   if (!list.length) kids.push(el('p', { className: 'empty', textContent: '첫 여행을 넣어 보세요. 지역명과 날짜만 있으면 됩니다.' }));
   kids.push(...rows(list, t => go('t/' + t.id)));
   if (!only) {
-    const last = await db.get('lastBackup');
+    const last = await db.get('lastBackup'), drive = ready(await db.get('sync'));
     kids.push(el('section', { className: 'tools' }, el('h2', { textContent: '기록 관리' }),
       trips.length ? btn('구글 타임라인을 모든 여행에 넣기', 'plain wide', () => pickTimeline(null)) : null,
       trips.length ? btn('백업 파일 만들기', 'plain wide', backup) : null,
       btn('백업 파일 불러오기', 'plain wide', restore),
-      el('p', { className: 'date', textContent: '사진과 기록은 이 휴대폰 안에만 있습니다. 앱이나 크롬 데이터를 지우면 함께 사라지니 여행을 넣은 뒤에는 백업해 두세요. ' + (last ? `마지막 백업 ${last}` : '아직 백업한 적이 없습니다.') })));
+      btn('구글 드라이브 백업', 'plain wide', () => go('drive')),
+      el('p', { className: 'date', textContent: drive ? await driveNote()
+        : '사진과 기록은 이 휴대폰 안에만 있습니다. 앱이나 크롬 데이터를 지우면 함께 사라지니 여행을 넣은 뒤에는 백업해 두세요. ' + (last ? `마지막 백업 ${last}` : '아직 백업한 적이 없습니다.') })));
   }
   sheet.replaceChildren(...kids);
   sheet.scrollTop = 0;
@@ -207,13 +210,13 @@ function editStop(t, v) {
     const s = $('stopName').value.trim();
     if (s) names[key] = s; else delete names[key];
     d.close();
-    try { await db.set('names', names); } catch (x) { toast(explain(x), true); }
+    try { await db.set('names', names); soon(); } catch (x) { toast(explain(x), true); }
     keepScroll();
   };
   $('stopDel').onclick = async () => {
     d.close();
     for (const x of t.days) x.items = x.items.filter(i => i !== v);
-    try { await db.putTrip(t); toast('이 기록을 뺐습니다. 타임라인을 다시 넣으면 돌아옵니다.'); } catch (x) { toast(explain(x), true); }
+    try { await db.putTrip(t); soon(); toast('이 기록을 뺐습니다. 타임라인을 다시 넣으면 돌아옵니다.'); } catch (x) { toast(explain(x), true); }
     keepScroll();
   };
   d.showModal();
@@ -285,6 +288,7 @@ async function syncThumb(t) {
   t.count = l.length;
   t.thumb = l.length ? l[0].thumb : null;
   await db.putTrip(t);
+  soon();
 }
 function pickFile(accept, multiple, fn) {
   const i = el('input', { type: 'file', accept, multiple });
@@ -389,6 +393,7 @@ function showForm(t) {
     if (dates) { const keep = new Set(daysOf(n)); n.days = t.days.filter(d => keep.has(d.date)); }
     work(async () => {
       await db.putTrip(n);
+      soon();
       await reload();
       const l = queue; waiting = [];
       swap('t/' + n.id);
@@ -399,7 +404,7 @@ function showForm(t) {
   if (t) {
     const box = el('div', { className: 'danger' });
     const idle = () => box.replaceChildren(btn('이 여행 지우기', 'link red', () => box.replaceChildren(
-      el('p', { textContent: `'${t.place}' 여행과 앱에 넣은 사진 ${t.count || 0}장을 지울까요? 되돌릴 수 없습니다. 갤러리 사진은 그대로 남습니다.` }),
+      el('p', { textContent: `'${t.place}' 여행과 앱에 넣은 사진 ${t.count || 0}장을 지울까요? 되돌릴 수 없습니다. 갤러리 사진과 드라이브에 백업한 폴더는 그대로 남습니다.` }),
       el('div', { className: 'bar' }, btn('지우기', 'warn', () => work(async () => { await db.delTrip(t.id); await reload(); swap(''); toast('여행을 지웠습니다.'); })), btn('그대로 두기', 'plain', idle)))));
     idle();
     kids.push(box);
@@ -423,6 +428,7 @@ const importTimeline = (file, list) => work(async () => {
     if (!d.some(x => x.items.length || x.path.length)) continue;
     t.days = d; await db.putTrip(t); n++;
   }
+  soon();
   await reload(); await route();
   if (n) toast(list.length === 1 ? '이동 기록을 넣었습니다.' : `여행 ${n}번에 이동 기록을 넣었습니다.`);
   else toast(range[0] < range[1] ? `여행 날짜의 기록이 없습니다. 이 파일에는 ${kst(range[0]).slice(0, 10)}부터 ${kst(range[1]).slice(0, 10)}까지 들어 있습니다.` : '이 파일에는 이동 기록이 없습니다.', true);
@@ -440,11 +446,98 @@ const backup = () => work(async () => {
 });
 const restore = () => pickFile('application/zip,.zip', false, l => work(async () => {
   const r = await readBackup(l[0], savePhoto, (i, n) => toast(`불러오는 중 ${i} / ${n}`));
+  await finishImport();
+  toast(`여행 ${r.added}번을 불러왔습니다.` + (r.kept ? ` 이미 있는 ${r.kept}번은 그대로 두었습니다.` : '') + (r.bad ? ` 사진 ${r.bad}장은 열지 못했습니다.` : ''), r.bad > 0);
+}));
+
+async function finishImport() {
   await reload();
   for (const t of trips) if (t.count === undefined) await syncThumb(t);
   await reload(); await route();
-  toast(`여행 ${r.added}번을 불러왔습니다.` + (r.kept ? ` 이미 있는 ${r.kept}번은 그대로 두었습니다.` : '') + (r.bad ? ` 사진 ${r.bad}장은 열지 못했습니다.` : ''), r.bad > 0);
-}));
+}
+
+/* ---------- 구글 드라이브 ---------- */
+let queue = Promise.resolve(), soonTimer = 0;
+const inTurn = fn => (queue = queue.catch(() => {}).then(fn));   // 백업과 불러오기가 겹치지 않게 차례로 한다
+const noteDrive = error => db.set('driveNote', { at: kst(Date.now()).slice(0, 16).replace('T', ' '), error: error || '' });
+async function driveNote() {
+  const n = await db.get('driveNote');
+  if (!n) return '아직 드라이브에 백업한 적이 없습니다.';
+  return n.error ? `${n.at} 드라이브 백업을 마치지 못했습니다. ${n.error}` : `마지막 드라이브 백업 ${n.at}`;
+}
+
+// 저장이나 수정이 끝나고 3초 뒤 조용히 올린다. 오프라인이거나 설정 전이면 건너뛰고, 다음에 켤 때나 다시 연결될 때 밀린 것을 올린다.
+function soon() {
+  clearTimeout(soonTimer);
+  soonTimer = setTimeout(() => {
+    if (busy) { soon(); return; }
+    inTurn(async () => {
+      const c = await db.get('sync');
+      if (!ready(c) || c.auto === false || !navigator.onLine) return;
+      try { await push(c, false); await noteDrive(); } catch (e) { if (navigator.onLine) await noteDrive(explain(e)); }
+    }).catch(() => {});
+  }, 3000);
+}
+window.addEventListener('online', soon);
+
+async function showDrive() {
+  document.body.className = 'v-list';
+  mapHome(trips);
+  const c = await db.get('sync') || {};
+  const field = (text, input) => el('label', { className: 'field' }, el('span', { textContent: text }), input);
+  const url = el('input', { type: 'url', value: c.url || '', placeholder: 'https://script.google.com/macros/s/.../exec', autocomplete: 'off', spellcheck: false });
+  const key = el('input', { type: 'text', className: 'secret', value: c.key || '', autocomplete: 'off', autocapitalize: 'none', spellcheck: false });
+  const auto = el('input', { type: 'checkbox', checked: c.auto !== false });
+  const note = el('p', { className: 'date', textContent: await driveNote() });
+  const save = async () => {
+    const v = { url: url.value.trim(), key: key.value.trim(), auto: auto.checked };
+    if (v.url && !goodUrl(v.url)) throw new Error('Apps Script 주소를 확인해 주세요. https://script.google.com/ 으로 시작하고 /exec 로 끝나야 합니다.');
+    if (!v.url !== !v.key) throw new Error('Apps Script 주소와 비밀키를 둘 다 넣어 주세요.');
+    await db.set('sync', v);
+    return v;
+  };
+  const need = async () => { const v = await save(); if (!ready(v)) throw new Error('Apps Script 주소와 비밀키를 먼저 넣어 주세요.'); return v; };
+  auto.onchange = async () => {
+    try { await db.set('sync', { ...(await db.get('sync') || {}), auto: auto.checked }); if (auto.checked) soon(); } catch (e) { toast(explain(e), true); }
+  };
+  const f = el('form', { className: 'form', noValidate: true }, field('Apps Script 주소', url), field('비밀키', key),
+    el('button', { type: 'submit', className: 'primary', textContent: '저장하고 연결 확인' }));
+  f.onsubmit = e => {
+    e.preventDefault();
+    work(async () => {
+      const v = await save();
+      if (!ready(v)) { toast('드라이브 연결을 껐습니다.'); return; }
+      toast('연결 확인 중');
+      const r = await hello(v);
+      if (v.auto) soon();
+      toast(`드라이브의 '${r.folder}' 폴더에 연결했습니다.`);
+    });
+  };
+  const send = () => work(async () => {
+    const v = await need();
+    toast('드라이브에 백업하는 중');
+    try {
+      const r = await inTurn(() => push(v, true, (i, n) => toast(`드라이브에 백업하는 중 ${i} / ${n}`)));
+      await noteDrive();
+      toast(r.sent ? `드라이브에 백업했습니다. 새로 올린 파일 ${r.sent}개.` + (r.copied ? ` 내용이 달랐던 메모나 이동 기록 ${r.copied}개는 드라이브의 _휴지통에 사본을 남겼습니다.` : '') : '드라이브에 모두 백업되어 있습니다.');
+    } catch (e) { await noteDrive(explain(e)); throw e; } finally { note.textContent = await driveNote(); }
+  });
+  const receive = () => work(async () => {
+    const v = await need();
+    toast('드라이브에서 불러오는 중');
+    let r;
+    try { r = await inTurn(() => pull(v, savePhoto, (i, n) => toast(`드라이브에서 불러오는 중 ${i} / ${n}`))); } finally { await finishImport(); }
+    toast(`여행 ${r.added}번을 불러왔습니다.` + (r.kept ? ` 이미 있는 ${r.kept}번은 그대로 두었습니다.` : '') + (r.bad ? ` 사진 ${r.bad}장은 열지 못했습니다.` : ''), r.bad > 0);
+  });
+  sheet.replaceChildren(
+    el('div', { className: 'bar' }, btn('← 전체 목록', 'link', () => go(''))),
+    el('h1', { textContent: '구글 드라이브 백업' }), note,
+    el('section', { className: 'tools' }, f),
+    el('section', { className: 'tools' }, el('label', { className: 'check' }, auto, el('span', { textContent: '여행을 저장하거나 고칠 때 자동으로 백업' })),
+      btn('드라이브에 백업', 'plain wide', send), btn('드라이브에서 불러오기', 'plain wide', receive),
+      el('p', { className: 'date', textContent: '불러오기는 휴대폰에 없는 여행만 더합니다. 앱에서 여행이나 사진을 지워도 드라이브의 파일은 남습니다. 주소와 비밀키는 이 휴대폰에만 저장합니다.' })));
+  sheet.scrollTop = 0;
+}
 
 /* ---------- 다른 앱에서 '공유'로 받은 파일 ---------- */
 async function takeShared() {
@@ -478,6 +571,7 @@ async function route() {
   else if (k === 'e' && t) showForm(t);
   else if (k === 't' && t) await showTrip(t);
   else if (k === 'shared') await takeShared();
+  else if (k === 'drive') await showDrive();
   else await showList();
   setTimeout(() => old.forEach(u => URL.revokeObjectURL(u)), 1000);
 }
@@ -488,6 +582,7 @@ async function route() {
     setTiles(!!(await db.get('tiles')));
     window.addEventListener('hashchange', () => route().catch(e => toast(explain(e), true)));
     await route();
+    soon();
   } catch (e) { toast('저장소를 열지 못했습니다. ' + explain(e), true); }
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();

@@ -1,4 +1,4 @@
-// 휴대폰 안 저장소, 메모 형식, 구글 타임라인 읽기, 백업 파일(ZIP). 네트워크로 보내는 것은 없다.
+// 휴대폰 안 저장소, 메모 형식, 구글 타임라인 읽기, 백업 파일(ZIP). 여기서 네트워크로 보내는 것은 없다(드라이브 백업은 sync.js).
 
 /* ---------- 저장소 ---------- */
 const wrap = r => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
@@ -68,8 +68,9 @@ export function locate(posText, place) {
 /* ---------- 메모: PC 앱의 memo.md와 같은 형식 ---------- */
 const one = v => String(v || '').replace(/\s+/g, ' ').trim();
 export const dateText = t => t.start + (t.end && t.end !== t.start ? ` ~ ${t.end}` : '');
+export const NAMES_FILE = '여행지도_장소이름.json';
 export const folderName = t => `${t.start.slice(0, 7)}_${t.place}`;
-const writeMemo = (t, cover) => `날짜: ${dateText(t)}\n한줄: ${one(t.line)}\n대표사진: ${cover || ''}\n위치: ${one(t.pos)}\n\n${(t.note || '').trim()}\n`;
+export const writeMemo = (t, cover) => `날짜: ${dateText(t)}\n한줄: ${one(t.line)}\n대표사진: ${cover || ''}\n위치: ${one(t.pos)}\n\n${(t.note || '').trim()}\n`;
 
 const KEYS = { '날짜': 'date', '한줄': 'line', '대표사진': 'cover', '위치': 'pos' };
 function readMemo(text) {
@@ -273,14 +274,16 @@ export async function makeBackup(onProgress) {
       if (t.days) yield [`${dir}/timeline.json`, new Blob([JSON.stringify({ days: t.days })])];
       for (const [nm, blob] of list) yield [`${dir}/${nm}`, blob];
     }
-    yield ['여행지도_장소이름.json', new Blob([JSON.stringify(names)])];
+    yield [NAMES_FILE, new Blob([JSON.stringify(names)])];
   }
   return zip(entries());
 }
 
-// 휴대폰에 이미 있는 여행은 그대로 두고, 없는 여행만 더한다.
-export async function readBackup(file, savePhoto, onProgress) {
-  const files = await unzip(file), groups = new Map();
+export const readBackup = async (file, savePhoto, onProgress) => importFiles(await unzip(file), savePhoto, onProgress);
+
+// 휴대폰에 이미 있는 여행은 그대로 두고, 없는 여행만 더한다. files: Map(경로 -> 내용을 주는 함수)
+export async function importFiles(files, savePhoto, onProgress, onTrip) {
+  const groups = new Map();
   for (const [path, get] of files) {
     const m = path.match(/(?:^|\/)((\d{4})-(\d{2})_([^/]+))\/([^/]+)$/);
     if (m && !path.includes('_휴지통/')) {
@@ -299,22 +302,28 @@ export async function readBackup(file, savePhoto, onProgress) {
     const t = { id: crypto.randomUUID(), place: g.place, start: r ? r[1] : g.ym + '-01', end: r && r[2] || '', line: m.line || '', note: m.note || '', pos: m.pos || '', cover: '' };
     if (!r && m.date) t.note = `날짜: ${m.date}\n${t.note}`.trim();
     if (folderName(t) !== dir) { t.start = g.ym + '-01'; t.end = ''; }
-    try { const d = JSON.parse(await text('timeline.json')).days; if (Array.isArray(d)) t.days = d; } catch (e) { /* 이동 기록이 없는 여행 */ }
+    try { const d = JSON.parse(await text('timeline.json')).days; if (Array.isArray(d)) t.days = d; } catch (e) { if (e.drive) throw e; /* 이동 기록이 없는 여행 */ }
     await db.putTrip(t);
+    const photos = {};
     for (const [nm, get] of [...g.files].sort((a, b) => a[0].localeCompare(b[0]))) {
       if (!/\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i.test(nm)) continue;
       try {
         const id = await savePhoto(t.id, new File([await get()], nm, { lastModified: Date.parse(t.start) + n++ }));
+        photos[id] = nm;
         if (nm === m.cover) t.cover = id;
-      } catch (e) { bad++; }
+      } catch (e) {
+        if (e.drive) { await db.delTrip(t.id); throw e; }   // 받다가 끊기면 반쪽 여행을 남기지 않는다
+        bad++;
+      }
     }
     if (t.cover) await db.putTrip(t);
+    if (onTrip) await onTrip(t, dir, photos);
     added++;
   }
-  if (files.has('여행지도_장소이름.json')) {
+  if (files.has(NAMES_FILE)) {
     try {
       const old = await db.get('names') || {};
-      await db.set('names', { ...JSON.parse(await (await files.get('여행지도_장소이름.json')()).text()), ...old });
+      await db.set('names', { ...JSON.parse(await (await files.get(NAMES_FILE)()).text()), ...old });
     } catch (e) { /* 이름표가 깨졌으면 건너뛴다 */ }
   }
   return { added, kept, bad };

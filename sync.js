@@ -1,0 +1,112 @@
+// 구글 드라이브 백업. 사용자가 직접 배포한 Apps Script(sync.gs)와만 주고받는다.
+// 주소와 비밀키는 이 휴대폰의 저장소(kv 'sync')에만 있고 코드에는 적지 않는다.
+import { db, folderName, writeMemo, importFiles, NAMES_FILE } from './store.js';
+
+export const goodUrl = s => /^https:\/\/script\.google\.com\/(a\/macros\/[\w.-]+|macros)\/s\/[\w-]+\/exec$/.test(s);
+export const ready = c => !!(c && c.url && c.key);
+
+const stop = msg => Object.assign(new Error(msg), { drive: true });
+async function call(cfg, q) {
+  let text;
+  try {
+    const r = await fetch(cfg.url, {
+      method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ ...q, key: cfg.key }), signal: AbortSignal.timeout(180000),
+    });
+    text = await r.text();
+  } catch (e) {
+    throw stop(navigator.onLine ? "드라이브에 연결하지 못했습니다. 주소가 맞는지, 배포의 액세스 권한이 '모든 사용자'인지 확인해 주세요." : '인터넷에 연결되어 있지 않습니다.');
+  }
+  let j;
+  try { j = JSON.parse(text); } catch (e) { throw stop('드라이브에서 알 수 없는 답이 왔습니다. 잠시 뒤에 다시 해 보고, 계속되면 배포 주소를 확인해 주세요.'); }
+  if (!j.ok) throw stop(j.error || '드라이브에서 처리하지 못했습니다.');
+  return j;
+}
+export const hello = cfg => call(cfg, { action: 'hello' });
+
+const toBase64 = blob => new Promise((ok, no) => {
+  const r = new FileReader();
+  r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1));
+  r.onerror = () => no(r.error);
+  r.readAsDataURL(blob);
+});
+const fromBase64 = s => new Blob([Uint8Array.from(atob(s), c => c.charCodeAt(0))]);
+async function digest(s) {
+  const b = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+  return Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+}
+const timelineText = t => (t.days ? JSON.stringify({ days: t.days }) : '');
+
+// 드라이브에 이미 올린 것의 기록. 주소가 바뀌면 처음부터 다시 맞춘다.
+async function state(cfg) {
+  const s = await db.get('synced');
+  return s && s.url === cfg.url ? s : { url: cfg.url, trips: {}, names: '' };
+}
+
+// 달라진 것만 올린다. full이면 드라이브에서 없어진 파일도 찾아 다시 올린다.
+export async function push(cfg, full, onProgress = () => {}) {
+  const st = await state(cfg), keep = () => db.set('synced', st), trips = await db.trips();
+  let sent = 0, copied = 0, n = 0;
+  for (const t of trips) {
+    onProgress(++n, trips.length);
+    const dir = folderName(t);
+    let s = st.trips[t.id];
+    if (s && s.dir !== dir) {
+      if ((await call(cfg, { action: 'rename', from: s.dir, to: dir })).moved) { s.dir = dir; await keep(); } else s = null;
+    }
+    if (!s) s = st.trips[t.id] = { dir, photos: {} };
+    if (full) {
+      const have = new Set((await call(cfg, { action: 'files', dir })).files.map(f => f.name));
+      for (const [id, nm] of Object.entries(s.photos)) if (!have.has(nm)) delete s.photos[id];
+      if (!have.has('memo.md')) s.memo = undefined;
+      if (!have.has('timeline.json')) s.line = undefined;
+    }
+    for (const p of await db.photos(t.id)) {
+      if (s.photos[p.id]) continue;
+      s.photos[p.id] = (await call(cfg, { action: 'put', dir, name: p.name, type: p.blob.type, data: await toBase64(p.blob) })).name;
+      sent++; await keep();
+    }
+    const memo = writeMemo(t, s.photos[t.cover]);
+    if (memo !== s.memo) {
+      const r = await call(cfg, { action: 'put', dir, name: 'memo.md', text: memo, seen: s.memoRev || '' });
+      s.memo = memo; s.memoRev = r.rev; sent++; copied += r.copied ? 1 : 0; await keep();
+    }
+    const line = timelineText(t), mark = line && await digest(line);
+    if (line && mark !== s.line) {
+      const r = await call(cfg, { action: 'put', dir, name: 'timeline.json', text: line, seen: s.lineRev || '' });
+      s.line = mark; s.lineRev = r.rev; sent++; copied += r.copied ? 1 : 0; await keep();
+    }
+  }
+  const names = await db.get('names') || {}, text = JSON.stringify(names);
+  if (Object.keys(names).length && (full || text !== st.names)) {
+    await call(cfg, { action: 'put', dir: '', name: NAMES_FILE, text });
+    st.names = text; await keep();
+  }
+  return { trips: trips.length, sent, copied };
+}
+
+// 휴대폰에 없는 여행만 드라이브에서 받아 더한다.
+export async function pull(cfg, savePhoto, onProgress) {
+  const { dirs, names } = await call(cfg, { action: 'list' });
+  if (!dirs.length) throw stop('드라이브에 여행 폴더가 아직 없습니다.');
+  const st = await state(cfg), have = new Set((await db.trips()).map(folderName)), files = new Map(), revs = {};
+  const getter = (dir, name) => async () => {
+    const r = await call(cfg, { action: 'get', dir, name });
+    revs[`${dir}/${name}`] = r.rev;
+    return fromBase64(r.data);
+  };
+  for (const dir of dirs) {
+    if (have.has(dir)) { files.set(`${dir}/memo.md`, null); continue; }   // 이미 있는 여행은 받지 않는다
+    for (const f of (await call(cfg, { action: 'files', dir })).files) files.set(`${dir}/${f.name}`, getter(dir, f.name));
+  }
+  if (names) files.set(NAMES_FILE, getter('', NAMES_FILE));
+  if (![...files.keys()].some(k => k.includes('/'))) throw stop('드라이브의 여행 폴더가 모두 비어 있습니다.');
+  return importFiles(files, savePhoto, onProgress, async (t, dir, photos) => {
+    const memoRev = revs[`${dir}/memo.md`], lineRev = revs[`${dir}/timeline.json`];
+    st.trips[t.id] = {
+      dir, photos, memoRev, lineRev,
+      memo: memoRev ? writeMemo(t, photos[t.cover]) : undefined, line: lineRev && t.days ? await digest(timelineText(t)) : undefined,
+    };
+    await db.set('synced', st);
+  });
+}

@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#d3e4ea">
-<!-- 이 앱이 연결할 수 있는 바깥 주소는 배경 지도 그림뿐이다. 사진과 기록을 보낼 길을 막아 둔다. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' blob: https://tile.openstreetmap.org; connect-src 'self'; manifest-src 'self'; worker-src 'self'; form-action 'none'; base-uri 'none'">
+<!-- 이 앱이 연결할 수 있는 바깥 주소는 배경 지도 그림과, 사용자가 설정한 드라이브 백업(Apps Script)뿐이다. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' blob: https://tile.openstreetmap.org; connect-src 'self' https://script.google.com https://script.googleusercontent.com; manifest-src 'self'; worker-src 'self'; form-action 'none'; base-uri 'none'">
 <title>국내 여행 지도</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
@@ -101,6 +101,9 @@
   .where { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 48px; margin-top: -12px; color: var(--soft); font-size: 15px; }
   .form .date:empty { display: none; }
   .form .problem { margin: 0; }
+  .secret { -webkit-text-security: disc; }
+  .check { display: flex; align-items: center; gap: 12px; min-height: 48px; }
+  .check input { flex: none; width: 24px; height: 24px; accent-color: var(--ink); }
   .danger { margin-top: 32px; padding-top: 12px; border-top: 1px solid var(--rule); }
   .danger .bar { margin-top: 12px; }
 
