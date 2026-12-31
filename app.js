@@ -1,5 +1,6 @@
 import { db, locate, inKorea, daysOf, dateText, folderName, kst, readTimeline, makeBackup, readBackup } from './store.js';
-import { goodUrl, ready, hello, push, pull } from './sync.js';
+import { goodUrl, ready, hello, push, pull, pending } from './sync.js';
+import { readExif, addExif } from './exif.js';
 import { TravelMap, HOME } from './map.js';
 
 const $ = id => document.getElementById(id);
@@ -62,7 +63,7 @@ $('detail').onclick = async () => {
 $('tilesYes').onclick = () => { $('askTiles').close(); setTiles(true); db.set('tiles', true); db.set('tilesAsked', true); };
 $('tilesNo').onclick = () => $('askTiles').close();
 
-function clearMap() { map.pins = []; map.paths = []; map.stops = []; map.draft = null; map.hot = -1; stops = []; }
+function clearMap() { map.pins = []; map.paths = []; map.stops = []; map.draft = null; map.hot = -1; map.areas = []; map.trail = []; stops = []; }
 function mapHome(list) {
   clearMap();
   const spots = new Map();
@@ -74,6 +75,7 @@ function mapHome(list) {
     const s = spots.get(k); s.count++; s.ids.push(t.id);
   }
   map.pins = [...spots.values()];
+  map.visit(map.pins.map(p => p.pos));
   homeFit = () => map.fit(HOME);
   homeFit();
 }
@@ -107,7 +109,8 @@ async function showList(only) {
   if (only) kids.push(btn('← 전체 목록', 'link', () => showList()));
   else {
     kids.push(el('div', { className: 'head' }, el('h1', { textContent: '국내 여행 지도' }),
-      el('p', { className: 'date', textContent: `여행 ${trips.length}번, 사진 ${trips.reduce((s, t) => s + (t.count || 0), 0)}장` })));
+      el('p', { className: 'date', textContent: `여행 ${trips.length}번, 사진 ${trips.reduce((s, t) => s + (t.count || 0), 0)}장` }),
+      Object.assign(btn('', 'status', () => go('drive')), { id: 'drivestate', hidden: true })));
     if (installEvent) kids.push(btn('홈 화면에 앱으로 설치', 'plain wide', async () => { const e = installEvent; installEvent = null; e.prompt(); await e.userChoice; route(); }));
     kids.push(btn('+ 여행 추가', 'primary wide', () => go('new')));
   }
@@ -121,10 +124,12 @@ async function showList(only) {
       btn('백업 파일 불러오기', 'plain wide', restore),
       btn('구글 드라이브 백업', 'plain wide', () => go('drive')),
       el('p', { className: 'date', textContent: drive ? await driveNote()
-        : '사진과 기록은 이 휴대폰 안에만 있습니다. 앱이나 크롬 데이터를 지우면 함께 사라지니 여행을 넣은 뒤에는 백업해 두세요. ' + (last ? `마지막 백업 ${last}` : '아직 백업한 적이 없습니다.') })));
+        : '사진과 기록은 이 휴대폰 안에만 있습니다. 앱이나 크롬 데이터를 지우면 함께 사라지니 여행을 넣은 뒤에는 백업해 두세요. ' + (last ? `마지막 백업 ${last}` : '아직 백업한 적이 없습니다.') }),
+      el('p', { className: 'date', textContent: '지역 경계: 통계청 SGIS(공공누리 제1유형), 가공 vuski/admdongkor(CC BY 4.0)를 단순화' })));
   }
   sheet.replaceChildren(...kids);
   sheet.scrollTop = 0;
+  showState();
   mapHome(list);
 }
 
@@ -216,6 +221,7 @@ function editStop(t, v) {
   $('stopDel').onclick = async () => {
     d.close();
     for (const x of t.days) x.items = x.items.filter(i => i !== v);
+    t.lineEdited = Date.now();
     try { await db.putTrip(t); soon(); toast('이 기록을 뺐습니다. 타임라인을 다시 넣으면 돌아옵니다.'); } catch (x) { toast(explain(x), true); }
     keepScroll();
   };
@@ -227,10 +233,16 @@ async function showTrip(t) {
   document.body.className = 'v-trip';
   if (dayTrip !== t.id) { day = null; dayTrip = t.id; }
   const photos = await sortedPhotos(t);
+  // 예전에 넣은 사진은 위치를 읽은 적이 없으므로 처음 열 때 한 번 읽어 둔다.
+  await Promise.all(photos.filter(p => p.gps === undefined).map(async p => { const x = await readExif(p.blob); p.gps = x.gps; p.shot = x.at; await db.putPhoto(p); }));
   clearMap();
   const pos = posOf(t), line = timeline(t);
   if (!stops.length && pos) map.pins = [{ pos, label: t.place, count: 1 }];
-  const pts = [...map.paths.flat().map(p => [p[0], p[1]]), ...stops.map(s => s.v.p)];
+  const trail = photos.filter(p => p.gps && p.shot && (!day || kst(p.shot).slice(0, 10) === day)).sort((a, b) => a.shot - b.shot);
+  map.trail = trail.map(p => p.gps);
+  map.visit([...(pos ? [pos] : []), ...stops.map(s => s.v.p), ...map.trail]);
+  const pts = [...map.paths.flat().map(p => [p[0], p[1]]), ...stops.map(s => s.v.p), ...map.trail];
+  if (pts.length && map.pins.length) pts.push(pos);
   homeFit = () => (pts.length ? map.fit(pts) : pos ? map.fit([pos], 9) : map.fit(HOME));
   homeFit();
 
@@ -247,7 +259,9 @@ async function showTrip(t) {
     b.onclick = () => go(`p/${t.id}/${i}`);
     grid.append(b);
   });
-  kids.push(photos.length ? grid : null, btn('+ 사진 추가', 'plain wide', () => pickPhotos(l => addPhotos(t, l))), line);
+  kids.push(photos.length ? grid : null, ...photoButtons('+ 사진 추가', l => addPhotos(t, l)),
+    trail.length > 1 ? el('p', { className: 'date', textContent: `보라색 점선은 위치가 있는 사진 ${trail.length}장을 찍은 순서대로 이은 것입니다.` })
+      : photos.length > 1 ? el('p', { className: 'date', textContent: "위치와 촬영 시각이 담긴 사진이 2장 이상이면 지도에 동선을 잇습니다. 휴대폰의 사진 선택창이 위치를 빼는 경우가 있으니, 그때는 '파일에서 고르기'로 카메라(DCIM) 폴더에서 골라 주세요." }) : null, line);
   sheet.replaceChildren(...kids.filter(Boolean));
   sheet.scrollTop = 0;
 }
@@ -267,16 +281,18 @@ async function draw(img, max, q) {
   if (!b) throw new Error('사진을 줄이지 못했습니다.');
   return b;
 }
-// 긴 쪽 2560픽셀까지로 줄여 담는다. 갤러리 원본은 그대로다.
-async function savePhoto(trip, file) {
+// 새 사진은 긴 쪽 1600픽셀 JPEG로 줄여 담고, how가 'raw'면 원본을 그대로 담는다. 백업에서 되살리는 사진('import')은 2560픽셀까지 그대로 둔다.
+// 줄인 사진에도 촬영 시각과 위치는 남긴다. 갤러리 원본은 건드리지 않는다.
+async function savePhoto(trip, file, how = 'fit') {
   const img = await createImageBitmap(file);
   try {
-    const small = Math.max(img.width, img.height) <= 2560 && file.type !== 'image/heic' && /\.(jpe?g|png|webp)$/i.test(file.name);
+    const max = how === 'import' ? 2560 : 1600, fits = Math.max(img.width, img.height) <= max && (how === 'import' || file.size <= 1.5e6);
+    const small = (how === 'raw' ? file.size <= 30e6 : fits) && file.type !== 'image/heic' && /\.(jpe?g|png|webp)$/i.test(file.name), exif = await readExif(file);
     const name = (file.name || '사진.jpg').normalize('NFC').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_');
     const p = {
-      id: crypto.randomUUID(), trip, time: file.lastModified || Date.now(),
+      id: crypto.randomUUID(), trip, time: exif.at || file.lastModified || Date.now(), shot: exif.at, gps: exif.gps,
       name: small ? name : name.replace(/\.[^.]*$/, '') + '.jpg',
-      blob: small ? new Blob([await file.arrayBuffer()], { type: { png: 'image/png', webp: 'image/webp' }[name.split('.').pop().toLowerCase()] || 'image/jpeg' }) : await draw(img, 2560, 0.9),
+      blob: small ? new Blob([await file.arrayBuffer()], { type: { png: 'image/png', webp: 'image/webp' }[name.split('.').pop().toLowerCase()] || 'image/jpeg' }) : addExif(await draw(img, max, how === 'import' ? 0.9 : 0.82), exif),
       thumb: await draw(img, 640, 0.82),
     };
     await db.putPhoto(p);
@@ -296,6 +312,14 @@ function pickFile(accept, multiple, fn) {
   i.click();
 }
 const pickPhotos = fn => pickFile('image/*', true, fn);
+const keepPhoto = (trip, file) => savePhoto(trip, file, 'import');
+let raw = false;   // '원본 그대로'는 한 번 넣을 때만 켜지고 저절로 꺼진다
+function photoButtons(text, fn) {
+  const box = el('input', { type: 'checkbox', checked: raw });
+  box.onchange = () => { raw = box.checked; };
+  return [btn(text, 'plain wide', () => pickPhotos(fn)), btn('파일에서 고르기 (사진 위치 유지)', 'link', () => pickFile('', true, fn)),
+    el('label', { className: 'check' }, box, el('span', { textContent: '이번 사진은 원본 그대로 넣기 (용량이 큽니다)' }))];
+}
 
 let busy = false;
 async function work(fn) {
@@ -305,9 +329,11 @@ async function work(fn) {
 }
 const addPhotos = (t, files) => work(async () => {
   let ok = 0, bad = 0, full = null;
+  const how = raw ? 'raw' : 'fit';
+  raw = false;
   for (const f of files) {
     toast(`사진 넣는 중 ${ok + bad + 1} / ${files.length}`);
-    try { await savePhoto(t.id, f); ok++; } catch (e) { if (e.name === 'QuotaExceededError') { full = e; break; } bad++; }
+    try { await savePhoto(t.id, f, how); ok++; } catch (e) { if (e.name === 'QuotaExceededError') { full = e; break; } bad++; }
   }
   await syncThumb(t);
   navigator.storage && navigator.storage.persist && navigator.storage.persist();
@@ -325,13 +351,13 @@ async function showPhoto(t, at) {
   strip.replaceChildren(...list.map((p, k) => el('img', { src: blobUrl(p.blob), alt: `${t.place} 사진 ${k + 1}`, loading: 'lazy' })));
   const label = () => { $('cap').textContent = `${i + 1} / ${list.length}`; $('cover').hidden = i === 0; };
   strip.onscroll = () => { const n = Math.round(strip.scrollLeft / strip.clientWidth); if (n !== i && list[n]) { i = n; label(); } };
-  $('cover').onclick = async () => { t.cover = list[i].id; await syncThumb(t); await reload(); toast('대표사진을 바꿨습니다.'); history.back(); };
+  $('cover').onclick = async () => { t.cover = list[i].id; t.memoEdited = Date.now(); await syncThumb(t); await reload(); toast('대표사진을 바꿨습니다.'); history.back(); };
   const rm = $('remove');
   rm.textContent = '빼기';
   rm.onclick = async () => {
     if (rm.textContent === '빼기') { rm.textContent = '한 번 더 누르면 빠집니다'; return; }
     await db.delPhoto(list[i].id);
-    if (t.cover === list[i].id) t.cover = '';
+    if (t.cover === list[i].id) { t.cover = ''; t.memoEdited = Date.now(); }
     await syncThumb(t); await reload(); toast('앱에서 뺐습니다. 갤러리 사진은 그대로입니다.'); history.back();
   };
   if (!v.open) v.showModal();
@@ -374,7 +400,7 @@ function showForm(t) {
     el('h1', { textContent: t ? '여행 수정' : '여행 추가' }), field('어디로 갔나요', place), where,
     el('div', { className: 'two' }, field('시작한 날', start), field('끝난 날 (하루면 비움)', end)),
     field('한 줄 메모', line), field('자세한 메모', note),
-    t ? null : btn('+ 사진 고르기', 'plain wide', () => pickPhotos(l => { queue = queue.concat(l); showFiles(); })), files, err,
+    ...(t ? [] : photoButtons('+ 사진 고르기', l => { queue = queue.concat(l); showFiles(); })), files, err,
     el('div', { className: 'bar' }, save, btn('취소', 'plain', () => { waiting = []; history.length > 1 ? history.back() : swap(''); })));
   f.onsubmit = e => {
     e.preventDefault();
@@ -385,12 +411,12 @@ function showForm(t) {
     if (!start.value) return fail('시작한 날을 골라 주세요.');
     if (end.value && end.value < start.value) return fail('끝난 날이 시작한 날보다 빠릅니다.');
     const n = Object.assign({ id: crypto.randomUUID(), cover: '' }, t, {
-      place: name, start: start.value, end: end.value === start.value ? '' : end.value, line: line.value.trim(), note: note.value.trim(), pos,
+      place: name, start: start.value, end: end.value === start.value ? '' : end.value, line: line.value.trim(), note: note.value.trim(), pos, memoEdited: Date.now(),
     });
     if (daysOf(n).length > 366) return fail('여행 기간이 1년을 넘습니다. 날짜를 확인해 주세요.');
     if (trips.some(o => o.id !== n.id && folderName(o) === folderName(n))) return fail('같은 달에 같은 이름의 여행이 있습니다. 구분할 말을 붙여 주세요. 예: 강릉 두번째');
     const dates = t && (t.start !== n.start || (t.end || '') !== n.end) && t.days;
-    if (dates) { const keep = new Set(daysOf(n)); n.days = t.days.filter(d => keep.has(d.date)); }
+    if (dates) { const keep = new Set(daysOf(n)); n.days = t.days.filter(d => keep.has(d.date)); n.lineEdited = Date.now(); }
     work(async () => {
       await db.putTrip(n);
       soon();
@@ -426,7 +452,7 @@ const importTimeline = (file, list) => work(async () => {
   for (const t of list) {
     const d = days.get(t.id);
     if (!d.some(x => x.items.length || x.path.length)) continue;
-    t.days = d; await db.putTrip(t); n++;
+    t.days = d; t.lineEdited = Date.now(); await db.putTrip(t); n++;
   }
   soon();
   await reload(); await route();
@@ -445,7 +471,7 @@ const backup = () => work(async () => {
   toast('다운로드 폴더에 백업 파일을 저장합니다. 구글 드라이브에도 올려 두세요.');
 });
 const restore = () => pickFile('application/zip,.zip', false, l => work(async () => {
-  const r = await readBackup(l[0], savePhoto, (i, n) => toast(`불러오는 중 ${i} / ${n}`));
+  const r = await readBackup(l[0], keepPhoto, (i, n) => toast(`불러오는 중 ${i} / ${n}`));
   await finishImport();
   toast(`여행 ${r.added}번을 불러왔습니다.` + (r.kept ? ` 이미 있는 ${r.kept}번은 그대로 두었습니다.` : '') + (r.bad ? ` 사진 ${r.bad}장은 열지 못했습니다.` : ''), r.bad > 0);
 }));
@@ -457,28 +483,78 @@ async function finishImport() {
 }
 
 /* ---------- 구글 드라이브 ---------- */
-let queue = Promise.resolve(), soonTimer = 0;
+let queue = Promise.resolve(), soonTimer = 0, lastRun = 0;
 const inTurn = fn => (queue = queue.catch(() => {}).then(fn));   // 백업과 불러오기가 겹치지 않게 차례로 한다
-const noteDrive = error => db.set('driveNote', { at: kst(Date.now()).slice(0, 16).replace('T', ' '), error: error || '' });
+const lastDone = n => (n ? n.done || (n.error ? '' : n.at) : '');   // 마지막으로 끝까지 마친 시각
+async function noteDrive(error) {
+  const at = kst(Date.now()).slice(0, 16).replace('T', ' ');
+  await db.set('driveNote', { at, error: error || '', done: error ? lastDone(await db.get('driveNote')) : at });
+}
 async function driveNote() {
   const n = await db.get('driveNote');
   if (!n) return '아직 드라이브에 백업한 적이 없습니다.';
   return n.error ? `${n.at} 드라이브 백업을 마치지 못했습니다. ${n.error}` : `마지막 드라이브 백업 ${n.at}`;
 }
 
-// 저장이나 수정이 끝나고 3초 뒤 조용히 올린다. 오프라인이거나 설정 전이면 건너뛰고, 다음에 켤 때나 다시 연결될 때 밀린 것을 올린다.
+// 목록 위의 한 줄 상태. 예: 마지막 백업 17:48 · 대기 0건
+const SHORT = [[/비밀키|SYNC_KEY/, '비밀키 확인'], [/다른 백업이/, '다른 백업 진행 중'], [/연결/, '연결 실패'], [/알 수 없는 답/, '배포 주소 확인'], [/저장 공간|quota/i, '저장 공간 부족']];
+let running = false;
+async function showState() {
+  if (!$('drivestate')) return;
+  const c = await db.get('sync'), n = await db.get('driveNote'), parts = [];
+  let bad = false;
+  if (!ready(c)) parts.push('드라이브 백업 설정 전');
+  else {
+    const left = await pending(c), done = lastDone(n), today = kst(Date.now()).slice(0, 10);
+    bad = !running && !!(n && n.error);
+    if (running) parts.push('백업 중');
+    if (bad) parts.push('백업 오류: ' + (SHORT.find(([re]) => re.test(n.error)) || [0, '눌러서 확인'])[1]);
+    parts.push(!done ? '아직 백업 전' : '마지막 백업 ' + (done.slice(0, 10) === today ? done.slice(11) : `${+done.slice(5, 7)}월 ${+done.slice(8, 10)}일 ${done.slice(11)}`), `대기 ${left}건`);
+    if (!navigator.onLine) parts.push('오프라인');
+    if (c.auto === false) parts.push('자동 백업 꺼짐');
+  }
+  const b = $('drivestate');
+  if (!b) return;
+  b.textContent = parts.join(' · '); b.className = bad ? 'status bad' : 'status'; b.hidden = false;
+}
+window.addEventListener('offline', showState);
+
+// 드라이브에서 더 나중에 고친 글을 여행에 넣는다. 사용자가 고치는 중이거나 그 사이 바뀌었으면 넣지 않고 다음으로 미룬다.
+async function takeText(id, change, same) {
+  const t = trips.find(x => x.id === id);
+  if (!t || form || $('viewer').open || $('stopDlg').open || !same(t)) return null;
+  Object.assign(t, change);
+  await db.putTrip(t);
+  if (change.cover) { t.thumb = (await sortedPhotos(t))[0].thumb; await db.putTrip(t); }
+  return t;
+}
+async function send(c, full, onProgress) {
+  running = true; showState();
+  try { const r = await push(c, full, takeText, onProgress); await noteDrive(); return r; }
+  catch (e) { if (full || navigator.onLine) await noteDrive(explain(e)); throw e; }
+  finally { running = false; lastRun = Date.now(); showState(); }
+}
+
+// 저장이나 수정이 끝나고 3초 뒤 조용히 맞춘다. 오프라인이거나 설정 전이면 건너뛰고, 다음에 켤 때나 다시 연결될 때 밀린 것을 올린다.
 function soon() {
   clearTimeout(soonTimer);
+  showState();
   soonTimer = setTimeout(() => {
-    if (busy) { soon(); return; }
+    if (busy || form) { soon(); return; }
     inTurn(async () => {
       const c = await db.get('sync');
       if (!ready(c) || c.auto === false || !navigator.onLine) return;
-      try { await push(c, false); await noteDrive(); } catch (e) { if (navigator.onLine) await noteDrive(explain(e)); }
+      const r = await send(c, false);
+      if (!r.took || busy || form || $('viewer').open) return;
+      await reload();
+      if (/^(t\/.*)?$/.test(location.hash.slice(1))) await keepScroll();
+      toast(`드라이브에서 더 나중에 고친 메모나 이동 기록 ${r.took}개를 반영했습니다.`);
     }).catch(() => {});
   }, 3000);
 }
 window.addEventListener('online', soon);
+// 앱을 다시 꺼내 볼 때도 PC에서 고친 것이 있는지 본다. 자주 여닫아도 5분에 한 번만 한다.
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - lastRun > 300000) soon(); });
 
 async function showDrive() {
   document.body.className = 'v-list';
@@ -488,7 +564,7 @@ async function showDrive() {
   const url = el('input', { type: 'url', value: c.url || '', placeholder: 'https://script.google.com/macros/s/.../exec', autocomplete: 'off', spellcheck: false });
   const key = el('input', { type: 'text', className: 'secret', value: c.key || '', autocomplete: 'off', autocapitalize: 'none', spellcheck: false });
   const auto = el('input', { type: 'checkbox', checked: c.auto !== false });
-  const note = el('p', { className: 'date', textContent: await driveNote() });
+  const note = el('p', { className: 'date', textContent: await driveNote() }), old = (await db.get('synced') || {}).old;
   const save = async () => {
     const v = { url: url.value.trim(), key: key.value.trim(), auto: auto.checked };
     if (v.url && !goodUrl(v.url)) throw new Error('Apps Script 주소를 확인해 주세요. https://script.google.com/ 으로 시작하고 /exec 로 끝나야 합니다.');
@@ -513,29 +589,32 @@ async function showDrive() {
       toast(`드라이브의 '${r.folder}' 폴더에 연결했습니다.`);
     });
   };
-  const send = () => work(async () => {
+  const sendAll = () => work(async () => {
     const v = await need();
     toast('드라이브에 백업하는 중');
     try {
-      const r = await inTurn(() => push(v, true, (i, n) => toast(`드라이브에 백업하는 중 ${i} / ${n}`)));
-      await noteDrive();
-      toast(r.sent ? `드라이브에 백업했습니다. 새로 올린 파일 ${r.sent}개.` + (r.copied ? ` 내용이 달랐던 메모나 이동 기록 ${r.copied}개는 드라이브의 _휴지통에 사본을 남겼습니다.` : '') : '드라이브에 모두 백업되어 있습니다.');
-    } catch (e) { await noteDrive(explain(e)); throw e; } finally { note.textContent = await driveNote(); }
+      const r = await inTurn(() => send(v, true, (i, n) => toast(`드라이브에 백업하는 중 ${i} / ${n}`)));
+      if (r.took) await reload();
+      const got = r.took ? ` 드라이브에서 더 나중에 고친 메모나 이동 기록 ${r.took}개는 휴대폰에 반영했습니다.` : '';
+      toast((r.sent ? `드라이브에 백업했습니다. 새로 올린 파일 ${r.sent}개.` + (r.copied ? ` 내용이 달랐던 메모나 이동 기록 ${r.copied}개는 드라이브의 _휴지통에 사본을 남겼습니다.` : '') : '드라이브에 모두 백업되어 있습니다.') + got);
+    } finally { note.textContent = await driveNote(); }
   });
   const receive = () => work(async () => {
     const v = await need();
     toast('드라이브에서 불러오는 중');
     let r;
-    try { r = await inTurn(() => pull(v, savePhoto, (i, n) => toast(`드라이브에서 불러오는 중 ${i} / ${n}`))); } finally { await finishImport(); }
-    toast(`여행 ${r.added}번을 불러왔습니다.` + (r.kept ? ` 이미 있는 ${r.kept}번은 그대로 두었습니다.` : '') + (r.bad ? ` 사진 ${r.bad}장은 열지 못했습니다.` : ''), r.bad > 0);
+    try { r = await inTurn(() => pull(v, keepPhoto, takeText, (i, n) => toast(`드라이브에서 불러오는 중 ${i} / ${n}`))); } finally { await finishImport(); }
+    soon();
+    toast(`여행 ${r.added}번을 불러왔습니다.` + (r.took ? ` 메모나 이동 기록 ${r.took}개를 최신으로 바꿨습니다.` : r.kept ? ` 이미 있는 ${r.kept}번은 휴대폰 쪽이 최신입니다.` : '') + (r.bad ? ` 사진 ${r.bad}장은 열지 못했습니다.` : ''), r.bad > 0);
   });
   sheet.replaceChildren(
     el('div', { className: 'bar' }, btn('← 전체 목록', 'link', () => go(''))),
     el('h1', { textContent: '구글 드라이브 백업' }), note,
+    old ? el('p', { className: 'problem', textContent: '드라이브의 Apps Script가 이전 버전입니다. 새 sync.gs로 다시 배포해야 PC에서 고친 메모가 자동으로 들어옵니다.' }) : '',
     el('section', { className: 'tools' }, f),
     el('section', { className: 'tools' }, el('label', { className: 'check' }, auto, el('span', { textContent: '여행을 저장하거나 고칠 때 자동으로 백업' })),
-      btn('드라이브에 백업', 'plain wide', send), btn('드라이브에서 불러오기', 'plain wide', receive),
-      el('p', { className: 'date', textContent: '불러오기는 휴대폰에 없는 여행만 더합니다. 앱에서 여행이나 사진을 지워도 드라이브의 파일은 남습니다. 주소와 비밀키는 이 휴대폰에만 저장합니다.' })));
+      btn('드라이브에 백업', 'plain wide', sendAll), btn('드라이브에서 불러오기', 'plain wide', receive),
+      el('p', { className: 'date', textContent: '메모와 이동 기록은 휴대폰과 드라이브 가운데 나중에 고친 쪽으로 맞추고, 둘 다 고쳤으면 밀린 쪽을 드라이브의 _휴지통에 남깁니다. 사진은 휴대폰에 없는 여행을 불러올 때만 받습니다. 앱에서 여행이나 사진을 지워도 드라이브의 파일은 남습니다. 주소와 비밀키는 이 휴대폰에만 저장합니다.' })));
   sheet.scrollTop = 0;
 }
 
@@ -552,7 +631,7 @@ async function takeShared() {
     waiting = pics;
     document.body.className = 'v-list';
     mapHome(trips);
-    sheet.replaceChildren(el('h1', { textContent: `사진 ${pics.length}장을 어디에 넣을까요?` }), btn('+ 새 여행으로', 'primary wide', () => swap('new')),
+    sheet.replaceChildren(el('h1', { textContent: `사진 ${pics.length}장을 어디에 넣을까요?` }), photoButtons('', () => {})[2], btn('+ 새 여행으로', 'primary wide', () => swap('new')),
       ...rows(trips, t => { const l = waiting; waiting = []; swap('t/' + t.id); addPhotos(t, l); }), btn('취소', 'plain wide', () => { waiting = []; swap(''); }));
     return;
   }

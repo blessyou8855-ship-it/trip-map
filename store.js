@@ -27,6 +27,7 @@ export const db = {
   trips: () => tx(['trips'], 'readonly', t => wrap(t.objectStore('trips').getAll())),
   putTrip: v => tx(['trips'], 'readwrite', t => wrap(t.objectStore('trips').put(v))),
   photos: id => tx(['photos'], 'readonly', t => wrap(t.objectStore('photos').index('trip').getAll(id))),
+  photoIds: id => tx(['photos'], 'readonly', t => wrap(t.objectStore('photos').index('trip').getAllKeys(id))),
   putPhoto: v => tx(['photos'], 'readwrite', t => wrap(t.objectStore('photos').put(v))),
   delPhoto: id => tx(['photos'], 'readwrite', t => wrap(t.objectStore('photos').delete(id))),
   async delTrip(id) {
@@ -73,7 +74,7 @@ export const folderName = t => `${t.start.slice(0, 7)}_${t.place}`;
 export const writeMemo = (t, cover) => `날짜: ${dateText(t)}\n한줄: ${one(t.line)}\n대표사진: ${cover || ''}\n위치: ${one(t.pos)}\n\n${(t.note || '').trim()}\n`;
 
 const KEYS = { '날짜': 'date', '한줄': 'line', '대표사진': 'cover', '위치': 'pos' };
-function readMemo(text) {
+export function readMemo(text) {
   const out = {}, body = [];
   let head = true, seen = false;
   for (const raw of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
@@ -92,6 +93,13 @@ function readMemo(text) {
 }
 
 /* ---------- 구글 타임라인 ---------- */
+// timeline.json의 내용에서 쓸 수 있는 이동 기록을 꺼낸다. 깨졌으면 null
+export function readDays(text) {
+  try {
+    const { days } = JSON.parse(text);
+    return Array.isArray(days) && days.length && days.every(d => d && typeof d.date === 'string' && Array.isArray(d.path) && Array.isArray(d.items)) ? days : null;
+  } catch (e) { return null; }
+}
 const H9 = 9 * 3600e3, DAY = 86400e3;
 export const kst = ms => new Date(ms + H9).toISOString();          // 한국 시각 문자열
 const dayStart = d => Date.parse(d + 'T00:00:00+09:00');
@@ -282,7 +290,7 @@ export async function makeBackup(onProgress) {
 export const readBackup = async (file, savePhoto, onProgress) => importFiles(await unzip(file), savePhoto, onProgress);
 
 // 휴대폰에 이미 있는 여행은 그대로 두고, 없는 여행만 더한다. files: Map(경로 -> 내용을 주는 함수)
-export async function importFiles(files, savePhoto, onProgress, onTrip) {
+export async function importFiles(files, savePhoto, onProgress, onTrip, known = []) {
   const groups = new Map();
   for (const [path, get] of files) {
     const m = path.match(/(?:^|\/)((\d{4})-(\d{2})_([^/]+))\/([^/]+)$/);
@@ -292,7 +300,7 @@ export async function importFiles(files, savePhoto, onProgress, onTrip) {
     }
   }
   if (!groups.size) throw new Error('이 파일에는 여행 폴더(YYYY-MM_지역명)가 없습니다.');
-  const have = new Set((await db.trips()).map(folderName));
+  const have = new Set([...(await db.trips()).map(folderName), ...known]);
   let added = 0, kept = 0, bad = 0, n = 0;
   for (const [dir, g] of groups) {
     onProgress(++n, groups.size);
@@ -302,7 +310,8 @@ export async function importFiles(files, savePhoto, onProgress, onTrip) {
     const t = { id: crypto.randomUUID(), place: g.place, start: r ? r[1] : g.ym + '-01', end: r && r[2] || '', line: m.line || '', note: m.note || '', pos: m.pos || '', cover: '' };
     if (!r && m.date) t.note = `날짜: ${m.date}\n${t.note}`.trim();
     if (folderName(t) !== dir) { t.start = g.ym + '-01'; t.end = ''; }
-    try { const d = JSON.parse(await text('timeline.json')).days; if (Array.isArray(d)) t.days = d; } catch (e) { if (e.drive) throw e; /* 이동 기록이 없는 여행 */ }
+    const days = readDays(await text('timeline.json'));
+    if (days) t.days = days;
     await db.putTrip(t);
     const photos = {};
     for (const [nm, get] of [...g.files].sort((a, b) => a[0].localeCompare(b[0]))) {
