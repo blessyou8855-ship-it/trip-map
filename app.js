@@ -1,7 +1,7 @@
 import { db, locate, inKorea, daysOf, dateText, folderName, kst, readTimeline, makeBackup, readBackup } from './store.js';
 import { goodUrl, ready, hello, push, pull, pending } from './sync.js';
 import { readExif, addExif } from './exif.js';
-import { TravelMap, HOME } from './map.js';
+import { TravelMap, HOME, areasAt } from './map.js';
 
 const $ = id => document.getElementById(id);
 const sheet = $('sheet');
@@ -38,12 +38,48 @@ async function reload() {
 const map = new TravelMap($('map'), hit => {
   if (form) { if (inKorea(hit.pos)) form.pick(hit.pos); return; }
   if (hit.stop >= 0 && stops.length) { focusStop(hit.stop, true); return; }
-  if (hit.pin >= 0 && map.pins[hit.pin].ids) {
-    const ids = map.pins[hit.pin].ids;
-    if (ids.length === 1) go('t/' + ids[0]);
-    else showList(trips.filter(t => ids.includes(t.id)));
-  }
+  // 점을 바로 누르면 그 점, 아니면 누른 지역, 둘 다 아니면 가까운 점의 여행을 연다.
+  const pin = i => i >= 0 && map.pins[i].ids, here = hit.area && byArea.get(hit.area);
+  const ids = pin(hit.onPin) || (here ? here.map(t => t.id) : pin(hit.pin));
+  if (!ids) { if (hit.area) toast(`${hit.area.name}에는 아직 여행 기록이 없습니다.`); return; }
+  if (ids.length === 1) { if (location.hash !== '#t/' + ids[0]) go('t/' + ids[0]); }
+  else if (here && !pin(hit.onPin)) go('r/' + hit.area.code);
+  else showList(trips.filter(t => ids.includes(t.id)));
 });
+
+/* ---------- 다녀온 지역 ---------- */
+let byArea = new Map(), shots = null, scanning = null;   // 지역별 여행, 여행별 사진 위치 { 여행 id: [사진 목록, [위도, 경도]...] }
+const home = v => /집|직장|회사/.test(stopName(v));
+const areasOf = t => [...new Set([...(posOf(t) ? [posOf(t)] : []),
+  ...(t.days || []).flatMap(d => d.items.filter(i => i.k === 'v' && !home(i)).map(i => i.p)), ...((shots && shots[t.id]) || []).slice(1)].flatMap(areasAt))];
+function paintAreas() {
+  byArea = new Map();
+  for (const t of trips) for (const a of areasOf(t)) byArea.set(a, [...(byArea.get(a) || []), t]);
+  map.seen = new Set(byArea.keys());
+  const [k, id] = location.hash.slice(1).split('/'), t = k === 't' && trips.find(x => x.id === id);
+  map.now = t ? areasOf(t) : [];
+  map.draw();
+}
+// 사진의 위치는 사진이 바뀐 여행만 다시 읽어 적어 두고, 지도는 먼저 그린 뒤에 마저 칠한다.
+async function scanPhotos() {
+  const old = shots, next = {};
+  let changed = Object.keys(old).length !== trips.length;
+  for (const t of trips) {
+    const sig = (await db.photoIds(t.id)).join();
+    if (old[t.id] && old[t.id][0] === sig) { next[t.id] = old[t.id]; continue; }
+    const at = new Map();
+    for (const p of sig ? await db.photos(t.id) : []) {
+      const g = p.gps === undefined ? (await readExif(p.blob)).gps : p.gps;
+      if (g) at.set(g.map(x => x.toFixed(2)).join(), g);
+    }
+    next[t.id] = [sig, ...at.values()]; changed = true;
+  }
+  if (!changed) return;
+  shots = next;
+  await db.set('shots', next);
+  paintAreas();
+}
+const scan = () => { scanning = (scanning || Promise.resolve()).then(scanPhotos).catch(() => {}); };
 $('zin').onclick = () => map.zoom(1.6);
 $('zout').onclick = () => map.zoom(1 / 1.6);
 let homeFit = () => {};
@@ -63,7 +99,7 @@ $('detail').onclick = async () => {
 $('tilesYes').onclick = () => { $('askTiles').close(); setTiles(true); db.set('tiles', true); db.set('tilesAsked', true); };
 $('tilesNo').onclick = () => $('askTiles').close();
 
-function clearMap() { map.pins = []; map.paths = []; map.stops = []; map.draft = null; map.hot = -1; map.areas = []; map.trail = []; stops = []; }
+function clearMap() { map.pins = []; map.paths = []; map.stops = []; map.draft = null; map.hot = -1; map.now = []; map.trail = []; stops = []; }
 function mapHome(list) {
   clearMap();
   const spots = new Map();
@@ -75,7 +111,7 @@ function mapHome(list) {
     const s = spots.get(k); s.count++; s.ids.push(t.id);
   }
   map.pins = [...spots.values()];
-  map.visit(map.pins.map(p => p.pos));
+  paintAreas();
   homeFit = () => map.fit(HOME);
   homeFit();
 }
@@ -103,10 +139,10 @@ function rows(list, fn) {
   return out;
 }
 
-async function showList(only) {
+async function showList(only, title) {
   document.body.className = 'v-list';
   const list = only || trips, kids = [];
-  if (only) kids.push(btn('← 전체 목록', 'link', () => showList()));
+  if (only) { kids.push(el('div', { className: 'bar' }, btn('← 전체 목록', 'link', () => go('')))); if (title) kids.push(el('h1', { textContent: title })); }
   else {
     kids.push(el('div', { className: 'head' }, el('h1', { textContent: '국내 여행 지도' }),
       el('p', { className: 'date', textContent: `여행 ${trips.length}번, 사진 ${trips.reduce((s, t) => s + (t.count || 0), 0)}장` }),
@@ -125,7 +161,7 @@ async function showList(only) {
       btn('구글 드라이브 백업', 'plain wide', () => go('drive')),
       el('p', { className: 'date', textContent: drive ? await driveNote()
         : '사진과 기록은 이 휴대폰 안에만 있습니다. 앱이나 크롬 데이터를 지우면 함께 사라지니 여행을 넣은 뒤에는 백업해 두세요. ' + (last ? `마지막 백업 ${last}` : '아직 백업한 적이 없습니다.') }),
-      el('p', { className: 'date', textContent: '지역 경계: 통계청 SGIS(공공누리 제1유형), 가공 vuski/admdongkor(CC BY 4.0)를 단순화' })));
+      el('p', { className: 'date', textContent: '지역 경계: 통계청 SGIS(공공누리 제1유형), 가공 vuski/admdongkor(CC BY 4.0)를 시·군으로 합치고 단순화' })));
   }
   sheet.replaceChildren(...kids);
   sheet.scrollTop = 0;
@@ -240,7 +276,7 @@ async function showTrip(t) {
   if (!stops.length && pos) map.pins = [{ pos, label: t.place, count: 1 }];
   const trail = photos.filter(p => p.gps && p.shot && (!day || kst(p.shot).slice(0, 10) === day)).sort((a, b) => a.shot - b.shot);
   map.trail = trail.map(p => p.gps);
-  map.visit([...(pos ? [pos] : []), ...stops.map(s => s.v.p), ...map.trail]);
+  paintAreas();
   const pts = [...map.paths.flat().map(p => [p[0], p[1]]), ...stops.map(s => s.v.p), ...map.trail];
   if (pts.length && map.pins.length) pts.push(pos);
   homeFit = () => (pts.length ? map.fit(pts) : pos ? map.fit([pos], 9) : map.fit(HOME));
@@ -649,15 +685,19 @@ async function route() {
   if (k === 'new') showForm(null);
   else if (k === 'e' && t) showForm(t);
   else if (k === 't' && t) await showTrip(t);
+  else if (k === 'r' && byArea.size && [...byArea.keys()].some(a => a.code === id)) { const [a, l] = [...byArea].find(([x]) => x.code === id); await showList(l, `${a.name} 여행 ${l.length}번`); }
   else if (k === 'shared') await takeShared();
   else if (k === 'drive') await showDrive();
   else await showList();
   setTimeout(() => old.forEach(u => URL.revokeObjectURL(u)), 1000);
+  scan();
 }
 
 (async () => {
   try {
     await reload();
+    shots = await db.get('shots') || {};
+    paintAreas();
     setTiles(!!(await db.get('tiles')));
     window.addEventListener('hashchange', () => route().catch(e => toast(explain(e), true)));
     await route();
