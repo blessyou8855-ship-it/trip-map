@@ -41,6 +41,31 @@ export const db = {
   set: (k, v) => tx(['kv'], 'readwrite', t => wrap(t.objectStore('kv').put(v, k))),
 };
 
+/* ---------- 직접 더한 명소 ---------- */
+// kv 'spots': { 지역 코드: { 명소: 고친 시각 } }. 지운 것은 시각을 음수로 남겨, 다른 기기와 합쳐도 되살아나지 않게 한다.
+export const mySpots = (all, code) => Object.entries(all[code] || {}).filter(([, t]) => t > 0).sort((a, b) => a[1] - b[1]).map(([n]) => n);
+export async function setSpot(code, name, on) {
+  const all = await db.get('spots') || {}, was = Math.abs((all[code] || {})[name] || 0), at = Math.max(Date.now(), was + 1);
+  all[code] = { ...all[code], [name]: on ? at : -at };
+  await db.set('spots', all);
+  return all;
+}
+// 다른 곳에서 온 명소를 합친다. 같은 명소는 나중에 고친 쪽을 따른다. 바뀐 것이 있으면 true
+export async function mergeSpots(from) {
+  const all = await db.get('spots') || {};
+  let changed = false;
+  for (const [code, l] of Object.entries(from || {})) {
+    if (!/^\d{5}$/.test(code) || !l || typeof l !== 'object') continue;
+    for (const [name, t] of Object.entries(l)) {
+      if (!name.trim() || name.length > 30 || !Number.isFinite(t) || !t || Math.abs(t) <= Math.abs((all[code] || {})[name] || 0)) continue;
+      all[code] = { ...all[code], [name]: t }; changed = true;
+    }
+  }
+  if (changed) await db.set('spots', all);
+  return changed;
+}
+const SPOTFILE = '여행지도_명소.json';   // 백업 ZIP 안의 이름
+
 /* ---------- 위치 찾기 ---------- */
 export const inKorea = p => p[0] > 32.5 && p[0] < 39 && p[1] > 124 && p[1] < 132.2;
 
@@ -158,6 +183,8 @@ export async function makeBackup(onProgress) {
   const trips = await db.trips();
   async function* entries() {
     let n = 0;
+    const spots = await db.get('spots');
+    if (spots) yield [SPOTFILE, new Blob([JSON.stringify(spots)])];
     for (const t of trips) {
       onProgress(++n, trips.length);
       const dir = folderName(t), photos = await db.photos(t.id), used = new Set();
@@ -177,7 +204,14 @@ export async function makeBackup(onProgress) {
   return zip(entries());
 }
 
-export const readBackup = async (file, savePhoto, onProgress) => importFiles(await unzip(file), savePhoto, onProgress);
+export async function readBackup(file, savePhoto, onProgress) {
+  const files = await unzip(file), spots = files.get(SPOTFILE);
+  if (spots) {
+    try { await mergeSpots(JSON.parse(await (await spots()).text())); } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
+    if (files.size === 1) return { added: 0, kept: 0, bad: 0 };
+  }
+  return importFiles(files, savePhoto, onProgress);
+}
 
 // 휴대폰에 이미 있는 여행은 그대로 두고, 없는 여행만 더한다. files: Map(경로 -> 내용을 주는 함수)
 export async function importFiles(files, savePhoto, onProgress, onTrip, known = []) {

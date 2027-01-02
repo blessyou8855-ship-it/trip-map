@@ -1,6 +1,6 @@
 // 구글 드라이브 백업. 사용자가 직접 배포한 Apps Script(sync.gs)와만 주고받는다.
 // 주소와 비밀키는 이 휴대폰의 저장소(kv 'sync')에만 있고 코드에는 적지 않는다.
-import { db, folderName, writeMemo, readMemo, importFiles } from './store.js';
+import { db, folderName, writeMemo, readMemo, importFiles, mergeSpots } from './store.js';
 
 export const goodUrl = s => /^https:\/\/script\.google\.com\/(a\/macros\/[\w.-]+|macros)\/s\/[\w-]+\/exec$/.test(s);
 export const ready = c => !!(c && c.url && c.key);
@@ -77,10 +77,31 @@ async function settle(cfg, t, s, at, take) {
 const memoTime = (list, dir, have) => (list.texts ? (list.texts[dir] || {})[MEMO] || 0 : have && have.has(MEMO) ? undefined : 0);
 const namesIn = async (cfg, dir) => new Set((await call(cfg, { action: 'files', dir })).files.map(f => f.name));
 
+/* ---------- 직접 더한 명소 ---------- */
+// 여행 폴더가 아니라 맨 위 폴더의 공용 파일에 '명소:지역 코드' 칸으로 적는다. sync.gs는 이 파일을 칸별로 합치므로 다른 내용은 그대로 남는다.
+const COMMON = '여행지도_장소이름.json', CELL = '명소:';
+// 돌려주는 값: 휴대폰에 새로 들어온 것이 있으면 true
+async function settleSpots(cfg, st, exists) {
+  const theirs = {};
+  if (exists) {
+    const r = await call(cfg, { action: 'get', name: COMMON });
+    let j;
+    try { j = JSON.parse((await fromBase64(r.data).text()).replace(/^\uFEFF/, '') || '{}'); } catch (e) { throw stop(`드라이브의 ${COMMON} 파일이 깨져 명소를 맞추지 못했습니다.`); }
+    for (const [k, v] of Object.entries(j || {})) if (k.startsWith(CELL)) theirs[k.slice(CELL.length)] = v;
+  }
+  const got = await mergeSpots(theirs), mine = await db.get('spots') || {};
+  const todo = Object.entries(mine).filter(([code, l]) => Object.entries(l).some(([name, t]) => (theirs[code] || {})[name] !== t));
+  if (todo.length) await call(cfg, { action: 'put', name: COMMON, text: JSON.stringify(Object.fromEntries(todo.map(([code, l]) => [CELL + code, l]))) });
+  st.spots = JSON.stringify(mine);
+  await db.set('synced', st);
+  return got;
+}
+const spotsLeft = async st => JSON.stringify(await db.get('spots') || {}) !== (st.spots || '{}');
+
 // 아직 드라이브에 올리지 않은 파일 수. 인터넷 없이 센다.
 export async function pending(cfg) {
   const st = await state(cfg);
-  let n = 0;
+  let n = await spotsLeft(st) ? 1 : 0;
   for (const t of await db.trips()) {
     const s = st.trips[t.id] || { photos: {} };
     n += (await db.photoIds(t.id)).filter(id => !s.photos[id]).length;
@@ -93,8 +114,8 @@ export async function pending(cfg) {
 export async function push(cfg, full, take, onProgress = () => {}) {
   const st = await state(cfg), keep = () => db.set('synced', st), trips = await db.trips();
   let sent = 0, copied = 0, took = 0, n = 0;
-  const list = trips.length ? await call(cfg, { action: 'list', texts: true }) : {};
-  if (trips.length) st.old = !list.texts;
+  const any = trips.length || await spotsLeft(st), list = any ? await call(cfg, { action: 'list', texts: true }) : {};
+  if (any) st.old = !list.texts;
   for (const t of trips) {
     onProgress(++n, trips.length);
     const dir = folderName(t);
@@ -122,14 +143,16 @@ export async function push(cfg, full, take, onProgress = () => {}) {
     await keep();
   }
   await keep();
-  return { trips: trips.length, sent, copied, took };
+  const spots = any ? await settleSpots(cfg, st, list.names) : false;
+  return { trips: trips.length, sent, copied, took, spots };
 }
 
 // 휴대폰에 없는 여행은 받아 더하고, 이미 있는 여행은 드라이브 쪽이 최신인 메모만 받는다.
 export async function pull(cfg, savePhoto, take, onProgress) {
   const list = await call(cfg, { action: 'list', texts: true }), { dirs } = list;
-  if (!dirs.length) throw stop('드라이브에 여행 폴더가 아직 없습니다.');
-  const st = await state(cfg), have = new Set(), files = new Map(), revs = {};
+  const st = await state(cfg), spots = list.names ? await settleSpots(cfg, st, true) : false;
+  if (!dirs.length) { if (spots) return { added: 0, kept: 0, bad: 0, took: 0 }; throw stop('드라이브에 여행 폴더가 아직 없습니다.'); }
+  const have = new Set(), files = new Map(), revs = {};
   let took = 0;
   st.old = !list.texts;
   for (const t of await db.trips()) {

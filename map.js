@@ -93,7 +93,8 @@ const cross = (a, b) => turn(a[0], a[1], b[0], b[1], b[2], b[3]) !== turn(a[2], 
 const within = (x, y, r, m = 0) => x > r[0] - m && x < r[2] + m && y > r[1] - m && y < r[3] + m;
 const through = (l, r) => { for (let i = 0; i <= 8; i++) if (within(l[0] + (l[2] - l[0]) * i / 8, l[1] + (l[3] - l[1]) * i / 8, r, 2)) return true; return false; };
 const overlap = (a, b, m) => a[0] < b[2] + m && a[2] > b[0] - m && a[1] < b[3] + m && a[3] > b[1] - m;
-const DIRS = Array.from({ length: 32 }, (_, i) => [Math.cos(i * Math.PI / 16), Math.sin(i * Math.PI / 16)]);
+// 점에서 네모까지의 거리
+const apart = (x, y, r) => Math.hypot(Math.max(r[0] - x, 0, x - r[2]), Math.max(r[1] - y, 0, y - r[3]));
 
 export class TravelMap {
   constructor(canvas, onTap) {
@@ -102,6 +103,7 @@ export class TravelMap {
     this.draft = null; this.trail = [];
     this.seen = new Map(); this.now = []; this.names = [];   // 다녀온 지역과 그 색, 지금 보는 여행의 지역, 화면에 적은 지역 이름
     this.pick = null; this.counts = new Map();   // 눌러서 고른 지역, 지역마다 다녀온 횟수
+    this.rest = [];   // 놓을 자리가 없어 점만 찍는 사진
     this.calls = []; this.rounds = [];   // 폴라로이드 사진 { pos, color, pics: [{ img }], since, to }, 그 가운데 화면에 놓은 것
     this.tiles = new Map(); this.useTiles = false;
     const taken = new Set([...AREAS.map(a => a.short), '울릉', '제주도', '경기광주', '강원고성', '경남고성', '강화도', '거제도', '독도']);
@@ -172,82 +174,104 @@ export class TravelMap {
     if (!this.ptr.size) this.draw();   // 움직이기를 마치면 사진 자리를 다시 잡는다
     if (!had || this.moved || this.ptr.size) return;
     const r = this.c.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
-    const call = this.rounds.find(c => within(x, y, c.box, 3));
+    const call = this.rounds.find(c => within(x, y, c.box, 3)) || this.rest.find(c => c.to.startsWith('p/') && Math.hypot(c.x - x, c.y - y) < 16);
     const pos = [latOf(this.v.y + (y - this.h / 2) / this.v.s), lonOf(this.v.x + (x - this.w / 2) / this.v.s)];
     const tag = this.names.find(n => x >= n[0] - 4 && x <= n[0] + n[2] + 4 && y >= n[1] - 4 && y <= n[1] + n[3] + 4);
     const area = tag ? tag[4] : areasAt(pos)[0], islet = tag ? tag[5] : area === ULLEUNG && pos[1] > 131.4;
     this.onTap({ call, pos, code: islet ? 'dokdo' : area && area.code });
   }
 
-  // 폴라로이드의 자리. 먼저 다녀온 곳부터 그 지역 가까이에 놓고, 나중에 간 곳일수록 조금씩 바깥에 놓는다.
-  // 손가락으로 움직이는 동안에는 잡아 둔 자리 그대로 지도를 따라다니고, 손을 떼면 다시 잡는다.
+  // 폴라로이드의 자리. 육지와 섬은 절대 덮지 않고 바다와 여백에만 놓는다. 먼저 간 곳부터 가장 가까운 자리를 얻으므로 나중에 간 곳일수록 바깥으로 밀려난다.
+  // 지도를 끄는 동안에는 잡아 둔 자리 그대로 따라다니고, 두 손가락으로 키우는 동안에는 땅을 덮지 않게 잠시 감춘다. 손을 떼면 다시 잡는다.
   place() {
     const { w, h, v } = this, all = this.calls.map(c => { const [x, y] = this.px(c.pos); return { ...c, x, y }; });
     const put = (c, [dx, dy, size]) => { const cx = c.x + dx, cy = c.y + dy, a = size / 2 + 4, b = size / 2 + 8; return { ...c, cx, cy, size, box: [cx - a, cy - b, cx + a, cy + b] }; };
-    const key = [v.x, v.y, v.s, w, h].join();
-    if (this.seats && this.seats.calls === this.calls && (this.ptr.size || this.seats.key === key)) return all.filter(c => this.seats.at.has(c.to)).map(c => put(c, this.seats.at.get(c.to)));
-    const list = all.filter(c => c.x > 4 && c.x < w - 4 && c.y > 4 && c.y < h - 20), marks = this.marks();
-    let out = [];
-    const sizes = h < 300 ? [44, 38] : [60, 52, 44];
-    for (const size of sizes) {
-      const last = size === sizes[sizes.length - 1], room = Math.max(1, Math.min(24, Math.floor(w * (h - 78) * 0.25 / ((size + 8) * (size + 16)))));   // 사진이 지도의 4분의 1을 넘게 덮지 않게 한다
-      if (list.length > room && !last) continue;
-      let n = Math.min(list.length, room), got = null;
-      do got = this.seat(list.slice(0, n), size, marks); while (!got && last && --n > 0);
-      if (got) { out = got.map(([c, dx, dy]) => [c, [dx, dy, size]]); break; }
+    const key = [v.x, v.y, v.s, w, h].join(), same = this.seats && this.seats.calls === this.calls;
+    if (!same || (!this.ptr.size && this.seats.key !== key)) {
+      const list = all.filter(c => c.x > 4 && c.x < w - 4 && c.y > 4 && c.y < h - 20).slice(0, 24), at = new Map();
+      if (list.length) {
+        const marks = this.marks(), land = this.land(), sizes = h < 300 ? [44, 38] : [60, 52, 44];
+        let best = null;
+        for (const size of sizes) {   // 작게 하면 훨씬 가까이 놓을 수 있을 때만 작은 사진을 쓴다
+          const spots = this.sea(size, land, marks);
+          let n = list.length, got = null;
+          if (spots.length) do got = this.seat(list.slice(0, n), spots); while (!got && !best && size === sizes[sizes.length - 1] && --n > 0);
+          const score = got && got.total + (sizes[0] - size) * n * 1.2;
+          if (got && (!best || score < best.score)) best = { got, size, score };
+        }
+        if (best) for (const [c, x, y] of best.got) at.set(c.to, [x - c.x, y - c.y, best.size]);
+      }
+      this.seats = { calls: this.calls, key, s: v.s, at };
     }
-    this.seats = { calls: this.calls, key, at: new Map(out.map(([c, at]) => [c.to, at])) };
-    return out.map(([c, at]) => put(c, at));
+    const { at, s } = this.seats, on = c => at.has(c.to) && s === v.s;
+    this.rest = all.filter(c => !on(c));
+    return all.filter(on).map(c => put(c, at.get(c.to)));
   }
-  // 사진이 되도록 덮지 않아야 할 자리: 다녀온 지역의 이름, 울릉도와 독도
+  // 바다 쪽으로 나온 지역 이름처럼 사진이 되도록 덮지 않아야 할 자리와 그 벌점
   marks() {
     const { w, h, v } = this, far = v.s < 256 * 2 ** 7.5, out = [];
     for (const t of this.tags) {
       if (!this.seen.has(t.a) && !(far && t.a === ULLEUNG)) continue;
       const x = (t.x - v.x) * v.s + w / 2, r = t.room * v.s, half = t.text.length * 6 + 4 + (this.counts.get(t.a) > 1 ? 9 : 0);
       const y = (t.y - v.y) * v.s + h / 2 + (t.a === ULLEUNG ? 11 : half * 2 > r * 2.6 ? r + 9 : 0);
-      if (x > -40 && x < w + 40 && y > -20 && y < h + 20) out.push([x - half, y - 11, x + half, y + 11]);
-      const cy = (t.y - v.y) * v.s + h / 2, q = Math.min(r, 16);   // 색칠한 곳의 한가운데
-      if (!t.islet && this.seen.has(t.a)) out.push([x - q, cy - q, x + q, cy + q]);
+      if (x > -40 && x < w + 40 && y > -20 && y < h + 20) out.push([x - half, y - 11, x + half, y + 11, t.a === ULLEUNG ? 400 : 20]);
     }
     return out;
   }
-  // 네모가 땅을 덮는 비율. 지역마다 안쪽에 들어가는 원을 성긴 칸에 찍어 두고 센다
+  // 네모 안에 땅이 한 점이라도 있는지 알려 주는 함수. 화면의 땅을 절반 크기로 그려 칸마다 합을 적어 둔다.
   land() {
-    const { w, h, v } = this, U = 10, cols = Math.ceil(w / U), map = new Uint8Array(cols * Math.ceil(h / U));
-    for (const { a, x, y, room, islet } of this.tags) if (!islet && a !== ULLEUNG) {
-      const cx = (x - v.x) * v.s + w / 2, cy = (y - v.y) * v.s + h / 2, r = room * v.s * 1.4 + U / 2;
-      for (let j = Math.max(0, Math.floor((cy - r) / U)); j * U < Math.min(h, cy + r); j++) for (let i = Math.max(0, Math.floor((cx - r) / U)); i * U < Math.min(w, cx + r); i++) if (Math.hypot((i + 0.5) * U - cx, (j + 0.5) * U - cy) < r) map[j * cols + i] = 1;
-    }
-    return ([l, t, r, b]) => { let n = 0, s = 0; for (let y = t + 5; y < b; y += U) for (let x = l + 5; x < r; x += U) { n++; s += map[Math.floor(y / U) * cols + Math.floor(x / U)]; } return s / n; };
-  }
-  seat(list, size, marks) {
-    const { w, h, v } = this, far = v.s < 256 * 2 ** 7.5, a = size / 2 + 4, b = size / 2 + 8, [ox, oy] = far ? this.px([36.3, 127.8]) : [w / 2, h / 2];
-    const order = [...list].sort((p, q) => (p.since < q.since ? -1 : p.since > q.since ? 1 : 0)), done = order.map(() => null), land = far ? this.land() : null;
-    const find = i => {   // i번째 사진의 가장 나은 자리. 벌점은 거리, 안쪽 방향, 덮는 땅과 이름, 선의 엇갈림 차례로 본다
-      const c = order[i], rest = done.filter((d, k) => d && k !== i), goal = 20 + Math.min(i * 6, 90), away = Math.hypot(c.x - ox, c.y - oy) || 1, pull = 24 * Math.min(1, away / 80), m = c.pics.length > 1 ? 8 : 3;
-      let best = null, bc = Infinity;
-      for (let g = 20; g < w + h; g += 7) {
-        const base = Math.abs(g - goal);
-        if (g > goal && base >= bc) break;
-        for (const [ux, uy] of DIRS) {
-          let cost = base + pull * (1 - (ux * (c.x - ox) + uy * (c.y - oy)) / away);   // 지도 한가운데보다 바다 쪽을 먼저 고른다
-          if (cost >= bc) continue;
-          const t = Math.min(a / Math.max(Math.abs(ux), 1e-6), b / Math.max(Math.abs(uy), 1e-6)) + g, dx = ux * t, dy = uy * t, x = c.x + dx, y = c.y + dy, r = [x - a, y - b, x + a, y + b];
-          if (r[0] < m || r[2] > w - m || r[1] < m || r[3] > h - 78) continue;   // 아래쪽 버튼 줄은 비워 둔다
-          if (list.some(o => within(o.x, o.y, r, 7)) || rest.some(o => overlap(r, o[3], m + 3))) continue;
-          const l = [c.x, c.y, x, y];
-          if (land) cost += 30 * land(r);
-          for (const o of marks) if (overlap(r, o, 1)) cost += 45;
-          for (const o of rest) cost += (through(l, o[3]) ? 90 : 0) + (cross(l, o[4]) ? 60 : 0) + (through(o[4], r) ? 90 : 0);
-          if (cost < bc) { bc = cost; best = [c, dx, dy, r, l]; }
-        }
-      }
-      return best;
+    const { w, h, v } = this, W = Math.ceil(w / 2), H = Math.ceil(h / 2), z = v.s / K / 2, c = this.mask || (this.mask = document.createElement('canvas'));
+    c.width = W; c.height = H;
+    const g = c.getContext('2d', { willReadFrequently: true }), [ix, iy] = this.px(window.PLACES.독도);
+    g.fillRect(ix / 2 - 3, iy / 2 - 3, 6, 6);
+    g.setTransform(z, 0, 0, z, ((CX - v.x) * v.s + w / 2) / 2, ((CY - v.y) * v.s + h / 2) / 2);
+    const { land, edge } = v.s < 256 * 2 ** 7.5 ? ROUGH : FINE;
+    g.fill(land); g.lineWidth = 1 / z; g.stroke(edge);   // 점처럼 작은 섬도 빠지지 않게 테두리까지 찍는다
+    const px = g.getImageData(0, 0, W, H).data, sum = new Int32Array((W + 1) * (H + 1));
+    for (let y = 0; y < H; y++) for (let x = 0, row = 0; x < W; x++) { row += px[(y * W + x) * 4 + 3] > 8 ? 1 : 0; sum[(y + 1) * (W + 1) + x + 1] = sum[y * (W + 1) + x + 1] + row; }
+    const X = x => Math.max(0, Math.min(W, x)), Y = y => Math.max(0, Math.min(H, y));
+    return ([l, t, r, b], m) => {
+      const x0 = X(Math.floor((l - m) / 2)), x1 = X(Math.ceil((r + m) / 2)), y0 = Y(Math.floor((t - m) / 2)) * (W + 1), y1 = Y(Math.ceil((b + m) / 2)) * (W + 1);
+      return sum[y1 + x1] - sum[y0 + x1] - sum[y1 + x0] + sum[y0 + x0] > 0;
     };
-    for (let round = 0; round < 3; round++) for (const i of order.keys()) {   // 차례로 놓고, 모두 놓은 뒤 두 번 더 옮겨 본다
-      const got = find(i);
-      if (got) done[i] = got; else if (!done[i]) return null;
+  }
+  // 사진을 놓을 수 있는 자리 전부 [x, y, 네모, 벌점]. 벌점은 해안에서 떨어진 거리와 덮는 이름
+  sea(size, land, marks) {
+    const { w, h } = this, a = size / 2 + 4, b = size / 2 + 8, step = Math.max(4, Math.round(w / 110)), out = [];
+    for (let y = b + 6; y <= h - 78 - b; y += step) for (let x = a + 6; x <= w - a - 6; x += step) {   // 아래쪽 버튼 줄은 비워 둔다
+      const r = [x - a, y - b, x + a, y + b];
+      if (land(r, 3)) continue;
+      const gap = [8, 14, 22, 34, 50, 70].find(m => land(r, m)) || 90;
+      out.push([x, y, r, gap * 0.5 + marks.reduce((s, o) => s + (overlap(r, o, 1) ? o[4] : 0), 0)]);
+    }
+    return out;
+  }
+  // 먼저 간 곳부터 하나씩, 점에서 가깝고 해안에 붙은 자리에 놓는다. 선이 서로 엇갈리거나 사진 밑으로 지나가는 자리는 뒤로 미룬다. 한 장이라도 못 놓으면 null
+  seat(list, spots) {
+    const done = [], tangle = (p, q) => (through(p[4], q[3]) ? 90 : 0) + (cross(p[4], q[4]) ? 60 : 0) + (through(q[4], p[3]) ? 90 : 0);
+    for (const c of [...list].sort((p, q) => (p.since < q.since ? -1 : p.since > q.since ? 1 : 0))) {
+      let best = null, bc = Infinity;
+      for (const [x, y, r, more] of spots) {
+        let cost = more + apart(c.x, c.y, r);
+        if (cost >= bc || done.some(o => overlap(r, o[3], 7))) continue;
+        const l = [c.x, c.y, x, y];
+        for (const o of done) cost += tangle([0, 0, 0, r, l], o);
+        if (cost < bc) { bc = cost; best = [c, x, y, r, l, more]; }
+      }
+      if (!best) return null;
+      done.push(best);
+    }
+    const sum = l => l.reduce((s, p, i) => s + p[5] + apart(p[0].x, p[0].y, p[3]) + l.slice(0, i).reduce((t, q) => t + tangle(p, q), 0), 0);
+    done.total = sum(done);
+    // 둘의 자리를 바꿔 선이 뚜렷하게 짧아지거나 풀리면 그렇게 한다. 조금 나아지는 정도면 먼저 간 곳의 자리를 지킨다.
+    const sit = (p, q) => [p[0], q[1], q[2], q[3], [p[0].x, p[0].y, q[1], q[2]], q[5]];
+    for (let round = 0, moved = true; moved && round < 4; round++) {
+      moved = false;
+      for (let i = 1; i < done.length; i++) for (let j = 0; j < i; j++) {
+        const next = [...done]; next[i] = sit(done[i], done[j]); next[j] = sit(done[j], done[i]);
+        const total = sum(next);
+        if (total < done.total - 30) { done[i] = next[i]; done[j] = next[j]; done.total = total; moved = true; }
+      }
     }
     return done;
   }
@@ -317,6 +341,7 @@ export class TravelMap {
       const [x, y] = this.px(window.PLACES.독도);
       g.beginPath(); g.arc(x, y, 2.5, 0, 7); g.fillStyle = this.seen.get(ULLEUNG) || '#ebedee'; g.fill(); g.strokeStyle = '#9aa4a8'; g.lineWidth = 0.8; g.stroke();
     }
+    for (const { x, y, color } of this.rest) { boxes.push([x - 4, y - 4, 8, 8]); this.dot(x, y, 3.5, dark(color)); }
     for (const c of this.rounds) this.lead(c);
     this.names = [];
     if (!this.useTiles) {

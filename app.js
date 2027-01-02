@@ -1,6 +1,7 @@
-import { db, locate, daysOf, dateText, folderName, kst, makeBackup, readBackup } from './store.js';
+import { db, locate, daysOf, dateText, folderName, kst, makeBackup, readBackup, mySpots, setSpot } from './store.js';
 import { goodUrl, ready, hello, push, pull, pending } from './sync.js';
 import { readExif, addExif } from './exif.js';
+import SPOTS from './spots.js';
 import { TravelMap, HOME, MINT, areasAt, spotOf } from './map.js';
 
 const $ = id => document.getElementById(id);
@@ -22,7 +23,7 @@ function toast(msg, bad) {
 const explain = e => (e && e.name === 'QuotaExceededError' ? '휴대폰 저장 공간이 부족합니다.' : (e && e.message) || '처리하지 못했습니다.');
 
 /* ---------- 상태 ---------- */
-let trips = [], form = null, waiting = [], kind;   // kind: 지금 보는 화면. 주소의 첫 마디와 같다
+let trips = [], spots = {}, form = null, waiting = [], kind;   // kind: 지금 보는 화면. 주소의 첫 마디와 같다
 let urls = [];
 const blobUrl = b => { const u = URL.createObjectURL(b); urls.push(u); return u; };
 const posOf = t => locate(t.pos, t.place).pos || null;
@@ -36,6 +37,7 @@ const shut = () => { if (history.state && history.state.over) history.back(); el
 
 async function reload() {
   trips = (await db.trips()).sort((a, b) => b.start.localeCompare(a.start));
+  spots = await db.get('spots') || {};
 }
 
 /* ---------- 지도 ---------- */
@@ -197,13 +199,44 @@ function showPick(stay) {
   sheet.scrollTop = 0;
   mapHome(stay);
 }
+// 지역의 명소 칩. 누르면 네이버 지도에서 찾고, 직접 더한 것만 × 로 지운다. 지도 위에는 적지 않는다.
+function spotBox({ area: { code } }) {
+  const region = spotOf(code).title, base = SPOTS[code] || [], box = el('section', { className: 'spots' });
+  box.setAttribute('aria-label', '명소');
+  const link = (name, cls) => {
+    const a = el('a', { className: cls, href: 'https://map.naver.com/p/search/' + encodeURIComponent(`${region} ${name}`), target: '_blank', rel: 'noopener noreferrer', textContent: name });
+    a.setAttribute('aria-label', `${name}, 네이버 지도에서 찾기`);
+    return a;
+  };
+  function draw(adding) {
+    const mine = mySpots(spots, code).filter(n => !base.includes(n)), input = el('input', { id: 'spotname', type: 'text', maxLength: 30, placeholder: '명소 이름', autocomplete: 'off', enterKeyHint: 'done' });
+    input.setAttribute('aria-label', '더할 명소 이름');
+    const plus = btn('+ 추가', 'chip plus', () => { draw(true); $('spotname').focus(); });
+    const f = el('form', { className: 'spotform' }, input, el('button', { type: 'submit', className: 'primary', textContent: '추가' }), btn('취소', 'plain', () => draw()));
+    f.onsubmit = async e => {
+      e.preventDefault();
+      const name = input.value.normalize('NFC').trim().replace(/\s+/g, ' ');
+      if (!name) { input.focus(); return; }
+      if (base.includes(name) || mine.includes(name)) { toast('이미 있는 명소입니다.'); return; }
+      await change(name, true);
+    };
+    const change = async (name, on) => {
+      try { spots = await setSpot(code, name, on); draw(); soon(); toast(on ? `'${name}'을(를) 더했습니다.` : `'${name}'을(를) 지웠습니다.`); } catch (e) { toast(explain(e), true); }
+    };
+    box.replaceChildren(el('div', { className: 'chips' }, base.map(n => link(n, 'chip')),
+      mine.map(n => { const x = btn('×', 'x', () => change(n, false)); x.setAttribute('aria-label', `${n} 지우기`); return el('span', { className: 'chip mine' }, link(n, ''), x); }), adding ? null : plus), adding ? f : '',
+    el('p', { className: 'date', textContent: '명소를 누르면 네이버 지도에서 찾습니다.' }));
+  }
+  draw();
+  return box;
+}
 function showRegion(spot, stay) {
   document.body.className = 'v-list v-region';
   mapHome(stay);
   const l = byArea.get(spot.area) || [], name = el('h1', { textContent: spot.title });
   if (l.length > 1) { const n = el('span', { className: 'gold', textContent: l.length }); n.setAttribute('aria-label', `${l.length}번 방문`); name.append(' ', n); }
   sheet.replaceChildren(el('div', { className: 'bar' }, name, el('span', { className: 'gap' }), btn('닫기', 'link', shut)),
-    l.length ? '' : el('p', { className: 'date', textContent: '아직 여행 기록이 없습니다.' }), ...rows(l, t => go('t/' + t.id)), photosWait(),
+    spotBox(spot), l.length ? '' : el('p', { className: 'date', textContent: '아직 여행 기록이 없습니다.' }), ...rows(l, t => go('t/' + t.id)), photosWait(),
     el('div', { className: 'keep bottom' }, btn('+ 여행 추가', 'primary wide', () => go('new/' + spot.code))));
   sheet.scrollTop = 0;
 }
@@ -583,10 +616,10 @@ function soon() {
       const c = await db.get('sync');
       if (!ready(c) || c.auto === false || !navigator.onLine) return;
       const r = await send(c, false);
-      if (!r.took || busy || form || $('viewer').open) return;
+      if (!(r.took || r.spots) || busy || form || $('viewer').open) return;
       await reload();
-      if (/^([tr]\/.*)?$/.test(location.hash.slice(1))) await keepScroll();
-      toast(`드라이브에서 더 나중에 고친 메모 ${r.took}개를 반영했습니다.`);
+      if (/^([tr]\/.*)?$/.test(location.hash.slice(1)) && !$('spotname')) await keepScroll();   // 명소 이름을 적는 중이면 지우지 않는다
+      if (r.took) toast(`드라이브에서 더 나중에 고친 메모 ${r.took}개를 반영했습니다.`);
     }).catch(() => {});
   }, 3000);
 }
@@ -632,7 +665,7 @@ async function showDrive() {
     toast('드라이브에 백업하는 중');
     try {
       const r = await inTurn(() => send(v, true, (i, n) => toast(`드라이브에 백업하는 중 ${i} / ${n}`)));
-      if (r.took) await reload();
+      if (r.took || r.spots) await reload();
       const got = r.took ? ` 드라이브에서 더 나중에 고친 메모 ${r.took}개는 휴대폰에 반영했습니다.` : '';
       toast((r.sent ? `드라이브에 백업했습니다. 새로 올린 파일 ${r.sent}개.` + (r.copied ? ` 내용이 달랐던 메모 ${r.copied}개는 드라이브의 _휴지통에 사본을 남겼습니다.` : '') : '드라이브에 모두 백업되어 있습니다.') + got);
     } finally { note.textContent = await driveNote(); }
@@ -652,7 +685,7 @@ async function showDrive() {
     el('section', { className: 'tools' }, f),
     el('section', { className: 'tools' }, el('label', { className: 'check' }, auto, el('span', { textContent: '여행을 저장하거나 고칠 때 자동으로 백업' })),
       btn('드라이브에 백업', 'plain wide', sendAll), btn('드라이브에서 불러오기', 'plain wide', receive),
-      el('p', { className: 'date', textContent: '메모와 색상은 휴대폰과 드라이브 가운데 나중에 고친 쪽으로 맞추고, 둘 다 고쳤으면 밀린 쪽을 드라이브의 _휴지통에 남깁니다. 사진은 휴대폰에 없는 여행을 불러올 때만 받습니다. 앱에서 여행이나 사진을 지워도 드라이브의 파일은 남습니다. 주소와 비밀키는 이 휴대폰에만 저장합니다.' })));
+      el('p', { className: 'date', textContent: '메모와 색상, 직접 더한 명소는 휴대폰과 드라이브 가운데 나중에 고친 쪽으로 맞추고, 둘 다 고쳤으면 밀린 쪽을 드라이브의 _휴지통에 남깁니다. 사진은 휴대폰에 없는 여행을 불러올 때만 받습니다. 앱에서 여행이나 사진을 지워도 드라이브의 파일은 남습니다. 주소와 비밀키는 이 휴대폰에만 저장합니다.' })));
   sheet.scrollTop = 0;
 }
 
