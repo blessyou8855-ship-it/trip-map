@@ -75,24 +75,14 @@
   .grid img { display: block; width: 100%; height: 100%; object-fit: cover; }
   .grid + .wide, .line + .wide, .note + .wide, .date + .wide, .problem + .wide { margin-top: 16px; }
 
-  .timeline { margin-top: 32px; }
-  .timeline details { margin-top: 12px; }
-  .timeline summary { min-height: 48px; padding: 12px 0; color: #1a6478; }
-  .timeline details ol { padding-left: 24px; }
-  .timeline details p { margin-top: 10px; color: var(--soft); font-size: 15px; }
-  .chips { display: flex; gap: 8px; margin: 12px -20px 0; padding: 0 20px 4px; overflow-x: auto; scrollbar-width: none; }
   .chip { flex: none; min-height: 44px; padding: 0 16px; border: 1px solid var(--coast); border-radius: 10px; background: #fff; }
-  .chip.on { background: var(--ink); border-color: var(--ink); color: #fff; }
-  .day { margin-top: 8px; padding: 0; list-style: none; }
-  .stop { display: flex; align-items: center; gap: 12px; }
-  .stop .link { flex: none; font-size: 15px; }
-  .stop.on strong { color: var(--red); }
-  .stopmain { display: flex; flex: 1; gap: 14px; align-items: center; min-width: 0; min-height: 60px; padding: 6px 0; border: 0; background: none; text-align: left; }
-  .stopmain strong { font-size: 17px; line-height: 1.35; }
-  .badge { flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--ink); color: #fff; font-size: 14px; font-weight: 700; line-height: 28px; text-align: center; }
-  .on .badge { background: #d8432f; }
-  .noname { font-weight: 400; }
-  .move { margin-left: 12px; padding: 6px 0 6px 26px; border-left: 4px solid #1763a6; color: var(--soft); font-size: 15px; }
+
+  .swatches { display: grid; grid-template-columns: repeat(8, 1fr); gap: 8px; }
+  .swatch { aspect-ratio: 1; min-width: 0; padding: 0; border: 3px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px var(--rule); }
+  .swatch[aria-pressed=true], .own.on input { box-shadow: 0 0 0 3px var(--ink); }
+  .own { display: flex; align-items: center; gap: 12px; min-height: 48px; }
+  .field .own input { width: 56px; min-height: 40px; height: 40px; padding: 3px; }
+  .field .own span { font-weight: 400; }
 
   .form { display: grid; gap: 18px; }
   .field { display: grid; gap: 6px; min-width: 0; align-content: end; }
@@ -111,9 +101,8 @@
 
   dialog.card { width: min(400px, calc(100vw - 32px)); padding: 24px 20px; border: 0; border-radius: 16px; color: inherit; }
   dialog.card::backdrop { background: rgb(13 26 31 / .6); }
-  dialog.card form, dialog.card { gap: 16px; }
-  dialog.card[open], dialog.card form { display: grid; }
-  dialog.card a { display: flex; align-items: center; min-height: 48px; color: #1a6478; }
+  dialog.card { gap: 16px; }
+  dialog.card[open] { display: grid; }
   #viewer { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: #0d1a1f; color: #fff; }
   #strip { display: flex; height: 100%; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; }
   #strip img { flex: none; width: 100%; height: 100%; padding: 72px 0; object-fit: contain; scroll-snap-align: center; scroll-snap-stop: always; }
@@ -147,18 +136,8 @@
 
 <dialog id="askTiles" class="card" aria-labelledby="askTitle">
   <h2 id="askTitle">자세한 지도를 켤까요?</h2>
-  <p>길과 건물이 보이는 지도 그림을 OpenStreetMap에서 받아옵니다. 화면에 보이는 지역이 그쪽에 전달되지만 사진, 메모, 이동 기록은 보내지 않습니다.</p>
+  <p>길과 건물이 보이는 지도 그림을 OpenStreetMap에서 받아옵니다. 화면에 보이는 지역이 그쪽에 전달되지만 사진과 메모는 보내지 않습니다.</p>
   <div class="bar"><button id="tilesYes" class="primary" type="button">켜기</button><button id="tilesNo" class="plain" type="button">지금은 끄기</button></div>
-</dialog>
-
-<dialog id="stopDlg" class="card" aria-labelledby="stopTitle">
-  <form id="stopForm" method="dialog">
-    <h2 id="stopTitle">어디였나요?</h2>
-    <label class="field"><span>장소 이름</span><input id="stopName" type="text" maxlength="60" autocomplete="off"></label>
-    <a id="stopLink" target="_blank" rel="noopener noreferrer">구글 지도에서 이곳 확인하기</a>
-    <button class="primary" type="submit">저장</button>
-    <button id="stopDel" class="link red" type="button">이 기록 빼기</button>
-  </form>
 </dialog>
 
 <dialog id="viewer" aria-label="사진 크게 보기">
