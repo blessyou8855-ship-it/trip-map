@@ -44,7 +44,7 @@ const MEMO = 'memo.md', memoOf = (t, s) => writeMemo(t, s.photos[t.cover]);
 // 드라이브의 글을 여행에 넣을 값으로 바꾼다. 비었거나 읽을 수 없으면 null이고, 그때는 휴대폰의 글을 그대로 둔다.
 function changeFrom(text, t, s) {
   const m = readMemo(text);
-  if (!m.date && !m.line && !m.note && !m.pos && !m.cover && !m.color) return null;
+  if (!m.date && !m.line && !m.note && !m.pos && !m.cover && !m.color && !m.places) return null;
   const out = { line: m.line || '', note: m.note || '', pos: m.pos || '' };
   const r = (m.date || '').match(/^(\d{4}-\d{2}-\d{2})(?:\s*~\s*(\d{4}-\d{2}-\d{2}))?$/);
   // 달이 바뀌면 폴더 이름과 어긋나므로 날짜는 같은 달 안에서 고친 것만 받는다.
@@ -52,6 +52,7 @@ function changeFrom(text, t, s) {
   const cover = Object.keys(s.photos).find(id => s.photos[id] === m.cover);
   if (cover) out.cover = cover;
   if (m.color) out.color = m.color;   // 색상 줄이 없거나 잘못 적혔으면 휴대폰의 색을 그대로 둔다
+  if (m.places) out.places = m.places;   // 장소 줄이 없으면 휴대폰의 장소를 그대로 둔다
   return out;
 }
 

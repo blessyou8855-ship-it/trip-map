@@ -1,6 +1,6 @@
 // 앱 화면을 휴대폰에 저장해 인터넷 없이도 열리게 하고, '공유'로 받은 파일을 앱에 넘긴다.
-const VERSION = 'trip-v7';
-const SHELL = ['./', 'app.js', 'map.js', 'store.js', 'sync.js', 'exif.js', 'places.js', 'regions.js', 'spots.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-mask.png'];
+const VERSION = 'trip-v8';
+const SHELL = ['./', 'app.js', 'map.js', 'store.js', 'sync.js', 'exif.js', 'places.js', 'regions.js', 'spots.js', 'seasons.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-mask.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#d3e4ea">
-<!-- 이 앱이 연결할 수 있는 바깥 주소는 배경 지도 그림과, 사용자가 설정한 드라이브 백업(Apps Script)뿐이다. 명소를 누르면 네이버 지도가 따로 열린다. -->
+<!-- 이 앱이 연결할 수 있는 바깥 주소는 배경 지도 그림과, 사용자가 설정한 드라이브 백업(Apps Script)뿐이다. 장소의 '지도'를 누르면 네이버 지도가 따로 열린다. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' blob: https://tile.openstreetmap.org; connect-src 'self' https://script.google.com https://script.googleusercontent.com; manifest-src 'self'; worker-src 'self'; form-action 'none'; base-uri 'none'">
 <title>국내 여행 지도</title>
 <link rel="manifest" href="manifest.webmanifest">
@@ -86,9 +86,14 @@
   .spots { margin-top: 10px; }
   .spots + .date { margin-top: 20px; }
   .chips { display: flex; flex-wrap: wrap; gap: 8px; }
-  a.chip, .mine { display: inline-flex; align-items: center; color: inherit; text-decoration: none; }
+  .mine { max-width: 100%; display: inline-flex; align-items: center; color: inherit; text-decoration: none; }
   .mine { padding: 0; border-color: var(--ink); background: #eaf2f4; }
-  .mine a { padding: 9px 2px 9px 16px; color: inherit; text-decoration: none; }
+  .mine .name { min-width: 0; min-height: 44px; padding: 9px 6px 9px 16px; border: 0; background: none; font-size: inherit; font-weight: 400; text-align: left; overflow-wrap: anywhere; }
+  .tomap { flex: none; display: inline-flex; align-items: center; gap: 3px; min-height: 44px; padding: 0 10px 0 8px; color: #1a6478; font-size: 14px; font-weight: 700; text-decoration: none; }
+  .tomap + .x { margin-left: -6px; }
+  .placelist { margin-top: 14px; }
+  .placelist + .wide { margin-top: 16px; }
+  .field .mine { font-size: 17px; font-weight: 400; }
   .mine .x { width: 44px; min-height: 44px; padding: 0; border: 0; background: none; color: var(--soft); font-size: 20px; line-height: 1; }
   .plus { border-style: dashed; color: #1a6478; }
   .spots .date { margin-top: 8px; }

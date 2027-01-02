@@ -1,4 +1,5 @@
-import { db, locate, daysOf, dateText, folderName, kst, makeBackup, readBackup, mySpots, setSpot } from './store.js';
+import { db, locate, daysOf, dateText, folderName, kst, makeBackup, readBackup, mySpots, setSpot, placeOf } from './store.js';
+import { seasonOf } from './seasons.js';
 import { goodUrl, ready, hello, push, pull, pending } from './sync.js';
 import { readExif, addExif } from './exif.js';
 import SPOTS from './spots.js';
@@ -199,14 +200,14 @@ function showPick(stay) {
   sheet.scrollTop = 0;
   mapHome(stay);
 }
-// 지역의 명소 칩. 누르면 네이버 지도에서 찾고, 직접 더한 것만 × 로 지운다. 지도 위에는 적지 않는다.
+// 지역의 명소 칩. 누르면 그곳을 여행 장소로 적은 여행 추가 화면이 열리고, 직접 더한 것만 × 로 지운다. 지도 위에는 적지 않는다.
 function spotBox({ area: { code } }) {
-  const region = spotOf(code).title, base = SPOTS[code] || [], box = el('section', { className: 'spots' });
+  const base = SPOTS[code] || [], box = el('section', { className: 'spots' });
   box.setAttribute('aria-label', '명소');
   const link = (name, cls) => {
-    const a = el('a', { className: cls, href: 'https://map.naver.com/p/search/' + encodeURIComponent(`${region} ${name}`), target: '_blank', rel: 'noopener noreferrer', textContent: name });
-    a.setAttribute('aria-label', `${name}, 네이버 지도에서 찾기`);
-    return a;
+    const b = btn(name, cls, () => go(`new/${code}/${encodeURIComponent(name)}`));
+    b.setAttribute('aria-label', `${name}, 여행 추가`);
+    return b;
   };
   function draw(adding) {
     const mine = mySpots(spots, code).filter(n => !base.includes(n)), input = el('input', { id: 'spotname', type: 'text', maxLength: 30, placeholder: '명소 이름', autocomplete: 'off', enterKeyHint: 'done' });
@@ -223,9 +224,9 @@ function spotBox({ area: { code } }) {
     const change = async (name, on) => {
       try { spots = await setSpot(code, name, on); draw(); soon(); toast(on ? `'${name}'을(를) 더했습니다.` : `'${name}'을(를) 지웠습니다.`); } catch (e) { toast(explain(e), true); }
     };
-    box.replaceChildren(el('div', { className: 'chips' }, base.map(n => link(n, 'chip')),
-      mine.map(n => { const x = btn('×', 'x', () => change(n, false)); x.setAttribute('aria-label', `${n} 지우기`); return el('span', { className: 'chip mine' }, link(n, ''), x); }), adding ? null : plus), adding ? f : '',
-    el('p', { className: 'date', textContent: '명소를 누르면 네이버 지도에서 찾습니다.' }));
+    box.replaceChildren(el('div', { className: 'chips' }, base.map(n => link(n, 'chip name')),
+      mine.map(n => { const x = btn('×', 'x', () => change(n, false)); x.setAttribute('aria-label', `${n} 지우기`); return el('span', { className: 'chip mine' }, link(n, 'name'), x); }), adding ? null : plus), adding ? f : '',
+    el('p', { className: 'date', textContent: '명소를 누르면 그곳으로 여행을 추가합니다.' }));
   }
   draw();
   return box;
@@ -265,6 +266,7 @@ async function showTrip(t) {
     el('div', { className: 'bar' }, btn('← 전체 목록', 'link', () => go('')), el('span', { className: 'gap' }), btn('수정', 'link', () => go('e/' + t.id))),
     el('h1', { textContent: t.place }), el('p', { className: 'date', textContent: dateText(t) }),
     t.line ? el('p', { className: 'line', textContent: t.line }) : null,
+    t.places && t.places.length ? el('div', { className: 'chips placelist' }, t.places.map(p => placeChip(p, pos, t.place))) : null,
     t.note ? el('p', { className: 'note', textContent: t.note }) : null,
     pos ? null : el('p', { className: 'problem', textContent: "위치를 찾지 못했습니다. '수정'을 눌러 지도에서 지역을 골라 주세요." }),
   ];
@@ -383,6 +385,39 @@ $('viewerClose').onclick = () => history.back();
 $('viewer').addEventListener('cancel', e => { e.preventDefault(); history.back(); });
 $('viewer').addEventListener('keydown', e => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) $('strip').scrollBy({ left: d * $('strip').clientWidth }); });
 
+/* ---------- 여행 장소 ---------- */
+// 장소 칩: 이름과 네이버 지도를 여는 작은 버튼, 고치는 화면에서는 지우는 ×까지. 검색어 앞에는 여행 지역을 붙인다.
+function placeChip({ name }, pos, place, onRemove) {
+  const l = pos ? areasAt(pos) : [], region = l.length === 1 ? spotOf(l[0].code).title : place;
+  const a = el('a', { className: 'tomap', href: 'https://map.naver.com/p/search/' + encodeURIComponent(`${region} ${name}`), target: '_blank', rel: 'noopener noreferrer' });
+  a.innerHTML = '<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M12 2a7 7 0 0 0-7 7c0 5 7 13 7 13s7-8 7-13a7 7 0 0 0-7-7Zm0 9.6a2.6 2.6 0 1 1 0-5.2 2.6 2.6 0 0 1 0 5.2Z"/></svg>지도';
+  a.setAttribute('aria-label', `${name}, 네이버 지도에서 찾기`);
+  const x = onRemove && btn('×', 'x', onRemove);
+  if (x) x.setAttribute('aria-label', `${name} 지우기`);
+  return el('span', { className: 'chip mine' }, el('span', { className: 'name', textContent: name }), a, x || null);
+}
+// 입력칸은 여행 저장과 따로 움직이도록 바깥의 빈 폼(own)에 잇는다. 그래서 엔터를 눌러도 여행이 저장되지 않는다.
+function placesField(list, where) {
+  const own = el('form', { id: 'placeform', noValidate: true }), chips = el('div', { className: 'chips' }), input = el('input', { id: 'placename', type: 'text', maxLength: 30, placeholder: '명소, 맛집, 매장 이름', autocomplete: 'off', enterKeyHint: 'done' });
+  input.setAttribute('aria-label', '더할 장소 이름');
+  const add = el('button', { type: 'submit', className: 'primary', textContent: '추가' }), entry = el('div', { className: 'spotform', hidden: true }, input, add, btn('닫기', 'plain', () => { input.value = ''; show(false); }));
+  input.setAttribute('form', 'placeform'); add.setAttribute('form', 'placeform');
+  const plus = btn('+ 추가', 'chip plus', () => { show(true); input.focus(); });
+  const show = on => { entry.hidden = !on; plus.hidden = on; };
+  const draw = () => chips.replaceChildren(...list.map(p => placeChip(p, ...where(), () => { list = list.filter(q => q !== p); draw(); })), plus);
+  const take = () => {   // 적어 둔 이름을 칩으로 옮긴다. 이미 있으면 false
+    const p = placeOf({ name: input.value });
+    if (!p.name) return true;
+    if (list.some(q => q.name === p.name)) return false;
+    list = [...list, p]; input.value = ''; draw();
+    return true;
+  };
+  own.onsubmit = e => { e.preventDefault(); if (!take()) toast('이미 있는 장소입니다.'); input.focus(); };
+  const box = el('div', { className: 'field' }, el('span', { textContent: '여행 장소' }), chips, entry);
+  box.setAttribute('role', 'group'); box.setAttribute('aria-label', '여행 장소');
+  return { box, own, draw, value: () => { take(); return list; } };   // '추가'를 누르지 않고 저장해도 적던 이름을 담는다
+}
+
 /* ---------- 추가와 수정 ---------- */
 const COLORS = [[MINT, '민트'], ['#8ec5e8', '하늘'], ['#b9a7e0', '라벤더'], ['#f4a6bd', '분홍'], ['#f7b58c', '살구'], ['#f3d66b', '레몬'], ['#a9d38a', '연두'], ['#d9b99b', '베이지'],
   ['#e5484d', '빨강'], ['#f2792b', '주황'], ['#f5b800', '노랑'], ['#2fa35b', '초록'], ['#0e9aa7', '청록'], ['#2f6fde', '파랑'], ['#7b4fd0', '보라'], ['#d0409b', '자주']];
@@ -454,7 +489,7 @@ function period(start, end) {
   return { box: el('div', { className: 'field' }, label, head, box), value: () => ({ start, end }), open: () => toggle(true),
     left: () => !box.hidden && !!a && (a !== start || (b === a ? '' : b) !== end) };   // 골라 놓고 적용을 누르지 않았는지
 }
-function showForm(t, spot) {
+function showForm(t, spot, first) {
   document.body.className = 'v-form';
   clearMap();
   const at = s => s.pos.map(x => x.toFixed(4)).join(', ');
@@ -462,7 +497,8 @@ function showForm(t, spot) {
   const field = (text, input) => el('label', { className: 'field' }, el('span', { textContent: text }), input);
   const when = period(t ? t.start : '', t ? t.end || '' : '');
   const look = palette(t ? t.color || '' : '', () => paintAreas());
-  const line = el('input', { type: 'text', value: t ? t.line : '', placeholder: '예: 겨울 바다를 보며 걸은 이틀', maxLength: 200 });
+  const line = el('input', { type: 'text', value: t ? t.line : '', placeholder: '예: ' + seasonOf(Date.now()).tip, maxLength: 200 });
+  const places = placesField(t ? t.places || [] : first ? [placeOf({ name: first })] : [], () => [locate(pos, place).pos, place]);
   const note = el('textarea', { rows: 5, value: t ? t.note : '' });
   const where = el('div', { className: 'where' }), err = el('p', { className: 'problem', hidden: true }), files = el('p', { className: 'date' });
   where.setAttribute('role', 'status'); err.setAttribute('role', 'alert');
@@ -471,6 +507,7 @@ function showForm(t, spot) {
     where.replaceChildren(el('strong', { textContent: place }), full && !full.includes(place) ? el('span', { textContent: full }) : '',
       el('span', { className: p ? 'hint' : 'hint warnmark', textContent: p ? '지역을 바꾸려면 지도에서 누르세요.' : '지도에서 다녀온 지역을 눌러 주세요.' }));
     map.draft = p || null;
+    places.draw();   // 지역이 바뀌면 지도 검색어도 바뀐다
     paintAreas();
     if (move) homeFit(); else map.draw();
   }
@@ -480,7 +517,7 @@ function showForm(t, spot) {
   const fail = m => { err.textContent = m; err.hidden = false; err.scrollIntoView({ block: 'center' }); };
   const f = el('form', { className: 'form', noValidate: true },
     el('h1', { textContent: t ? '여행 수정' : '여행 추가' }), where,
-    look.box, when.box, field('한 줄 메모', line), field('자세한 메모', note),
+    look.box, when.box, places.box, field('한 줄 메모', line), field('자세한 메모', note),
     ...(t ? [] : photoButtons('+ 사진 고르기', l => { queue = queue.concat(l); showFiles(); })), files, err,
     el('div', { className: 'bar' }, save, btn('취소', 'plain', () => { waiting = []; history.length > 1 ? history.back() : swap(''); })));
   f.onsubmit = e => {
@@ -493,8 +530,9 @@ function showForm(t, spot) {
     // 드라이브 폴더 이름(연-월_지역)이 겹치지 않게, 같은 달에 같은 곳을 또 갔으면 이름 뒤에 번호를 붙인다.
     let name = place;
     for (let k = 2; trips.some(o => o.id !== (t && t.id) && folderName(o) === folderName({ place: name, start })); k++) name = `${place} ${k}`;
+    const went = places.value();
     const n = Object.assign({ id: crypto.randomUUID(), cover: '' }, t, {
-      place: name, start, end, line: line.value.trim(), note: note.value.trim(), pos, color: look.value(), memoEdited: Date.now(),
+      place: name, start, end, line: line.value.trim(), note: note.value.trim(), pos, color: look.value(), places: went.length || (t && t.places) ? went : undefined, memoEdited: Date.now(),
     });
     if (daysOf(n).length > 366) return fail('여행 기간이 1년을 넘습니다. 날짜를 확인해 주세요.');
     work(async () => {
@@ -506,7 +544,7 @@ function showForm(t, spot) {
       if (l.length) setTimeout(() => addPhotos(n, l)); else toast('저장했습니다.');
     });
   };
-  const kids = [f];
+  const kids = [f, places.own];
   if (t) {
     const box = el('div', { className: 'danger' });
     const idle = () => box.replaceChildren(btn('이 여행 지우기', 'link red', () => box.replaceChildren(
@@ -720,7 +758,7 @@ async function route() {
   if (!['pick', 'r', 'new', 'shared'].includes(k)) waiting = [];
   if (k !== 'p' && $('viewer').open) { $('viewer').close(); $('strip').replaceChildren(); }
   if (k === 'p' && t) { urls = old; if (!document.body.classList.contains('v-trip')) await showTrip(t); await showPhoto(t, +n || 0); return; }
-  if (k === 'new') { if (spotOf(id)) showForm(null, spotOf(id)); else { swap('pick'); return; } }
+  if (k === 'new') { if (spotOf(id)) { let first = ''; try { first = decodeURIComponent(n || '').slice(0, 30); } catch (e) { /* 깨진 주소 */ } showForm(null, spotOf(id), first); } else { swap('pick'); return; } }
   else if (k === 'e' && t) showForm(t);
   else if (k === 't' && t) await showTrip(t);
   else if (k === 'r' && spotOf(id)) showRegion(spotOf(id), stay);

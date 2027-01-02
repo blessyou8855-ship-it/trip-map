@@ -93,11 +93,21 @@ export function locate(posText, place) {
 
 /* ---------- 메모: PC 앱의 memo.md와 같은 형식 ---------- */
 const one = v => String(v || '').replace(/\s+/g, ' ').trim();
+// 여행 장소 하나. 지금은 이름만 쓰고, 나머지 칸은 정식 앱에서 채울 자리다.
+export const placeOf = p => ({ address: '', naverUrl: '', lat: null, lng: null, ...p, name: one(p.name).normalize('NFC').replace(/\|/g, '/') });
+// 메모에는 '이름 | 이름'으로 적고, 이름 말고도 채워진 칸이 있으면 잃지 않도록 JSON으로 적는다.
+const writePlaces = l => (l.some(p => p.address || p.naverUrl || p.lat !== null || p.lng !== null) ? JSON.stringify(l) : l.map(p => p.name).join(' | '));
+function readPlaces(s) {
+  let l;
+  try { l = s.startsWith('[') && JSON.parse(s); } catch (e) { /* 대괄호로 시작하는 이름 */ }
+  l = (Array.isArray(l) ? l : s.split('|').map(name => ({ name }))).filter(p => p && typeof p === 'object').map(placeOf).filter(p => p.name);
+  return l.filter((p, i) => l.findIndex(q => q.name === p.name) === i);
+}
 export const dateText = t => t.start + (t.end && t.end !== t.start ? ` ~ ${t.end}` : '');
 export const folderName = t => `${t.start.slice(0, 7)}_${t.place}`;
-export const writeMemo = (t, cover) => `날짜: ${dateText(t)}\n한줄: ${one(t.line)}\n대표사진: ${cover || ''}\n위치: ${one(t.pos)}\n${t.color ? `색상: ${t.color}\n` : ''}\n${(t.note || '').trim()}\n`;
+export const writeMemo = (t, cover) => `날짜: ${dateText(t)}\n한줄: ${one(t.line)}\n대표사진: ${cover || ''}\n위치: ${one(t.pos)}\n${t.color ? `색상: ${t.color}\n` : ''}${t.places ? `장소: ${writePlaces(t.places)}\n` : ''}\n${(t.note || '').trim()}\n`;
 
-const KEYS = { '날짜': 'date', '한줄': 'line', '대표사진': 'cover', '위치': 'pos', '색상': 'color' };
+const KEYS = { '날짜': 'date', '한줄': 'line', '대표사진': 'cover', '위치': 'pos', '색상': 'color', '장소': 'places' };
 export function readMemo(text) {
   const out = {}, body = [];
   let head = true, seen = false;
@@ -114,6 +124,7 @@ export function readMemo(text) {
   }
   out.note = body.join('\n').trim();
   out.color = /^#[0-9a-f]{6}$/i.test(out.color || '') ? out.color.toLowerCase() : '';
+  if (out.places !== undefined) out.places = readPlaces(out.places);   // 장소 줄이 없으면 undefined
   return out;
 }
 
@@ -231,7 +242,7 @@ export async function importFiles(files, savePhoto, onProgress, onTrip, known = 
     if (have.has(dir)) { kept++; continue; }
     const text = async nm => g.files.has(nm) ? (await g.files.get(nm)()).text() : '';
     const m = readMemo(await text('memo.md')), r = (m.date || '').match(/^(\d{4}-\d{2}-\d{2})(?:\s*~\s*(\d{4}-\d{2}-\d{2}))?$/);
-    const t = { id: crypto.randomUUID(), place: g.place, start: r ? r[1] : g.ym + '-01', end: r && r[2] || '', line: m.line || '', note: m.note || '', pos: m.pos || '', color: m.color, cover: '' };
+    const t = { id: crypto.randomUUID(), place: g.place, start: r ? r[1] : g.ym + '-01', end: r && r[2] || '', line: m.line || '', note: m.note || '', pos: m.pos || '', color: m.color, places: m.places, cover: '' };
     if (!r && m.date) t.note = `날짜: ${m.date}\n${t.note}`.trim();
     if (folderName(t) !== dir) { t.start = g.ym + '-01'; t.end = ''; }
     await db.putTrip(t);
