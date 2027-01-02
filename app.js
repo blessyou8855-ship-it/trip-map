@@ -1,7 +1,7 @@
-import { db, locate, inKorea, daysOf, dateText, folderName, kst, makeBackup, readBackup } from './store.js';
+import { db, locate, daysOf, dateText, folderName, kst, makeBackup, readBackup } from './store.js';
 import { goodUrl, ready, hello, push, pull, pending } from './sync.js';
 import { readExif, addExif } from './exif.js';
-import { TravelMap, HOME, MINT, areasAt } from './map.js';
+import { TravelMap, HOME, MINT, areasAt, spotOf } from './map.js';
 
 const $ = id => document.getElementById(id);
 const sheet = $('sheet');
@@ -22,13 +22,17 @@ function toast(msg, bad) {
 const explain = e => (e && e.name === 'QuotaExceededError' ? '휴대폰 저장 공간이 부족합니다.' : (e && e.message) || '처리하지 못했습니다.');
 
 /* ---------- 상태 ---------- */
-let trips = [], form = null, waiting = [];
+let trips = [], form = null, waiting = [], kind;   // kind: 지금 보는 화면. 주소의 첫 마디와 같다
 let urls = [];
 const blobUrl = b => { const u = URL.createObjectURL(b); urls.push(u); return u; };
 const posOf = t => locate(t.pos, t.place).pos || null;
 const colorOf = t => t.color || MINT;
 const go = h => { if (location.hash.slice(1) === h) route(); else location.hash = h; };
-const swap = h => { history.replaceState(null, '', '#' + h); route(); };
+const swap = h => { history.replaceState(history.state, '', '#' + h); route(); };
+// 목록 위에 잠깐 여는 화면(지역 고르기, 지역 시트). 닫으면 열기 전 화면으로 돌아간다.
+const SHEETS = ['pick', 'r'];
+const open = h => { if (SHEETS.includes(kind) || kind === 'shared') swap(h); else { history.pushState({ over: true }, '', '#' + h); route(); } };
+const shut = () => { if (history.state && history.state.over) history.back(); else swap(''); };
 
 async function reload() {
   trips = (await db.trips()).sort((a, b) => b.start.localeCompare(a.start));
@@ -36,13 +40,10 @@ async function reload() {
 
 /* ---------- 지도 ---------- */
 const map = new TravelMap($('map'), hit => {
-  if (form) { if (inKorea(hit.pos)) form.pick(hit.pos); return; }
-  if (hit.call) { go(hit.call.to); return; }
-  if (!hit.area) return;
-  const ids = (byArea.get(hit.area) || []).map(t => t.id);
-  if (!ids.length) toast(`${hit.area.name}에는 아직 여행 기록이 없습니다.`);
-  else if (ids.length > 1) go('r/' + hit.area.code);
-  else if (location.hash !== '#t/' + ids[0]) go('t/' + ids[0]);
+  if (form) { if (hit.code) form.pick(spotOf(hit.code)); return; }
+  if (hit.call) { if (hit.call.to.startsWith('r/')) open(hit.call.to); else go(hit.call.to); return; }
+  if (kind === 'drive') return;
+  if (hit.code) { view = null; open('r/' + hit.code); } else if (kind === 'r') shut();
 });
 
 /* ---------- 다녀온 지역 ---------- */
@@ -55,26 +56,30 @@ function paintAreas() {
   map.seen = new Map([...byArea].map(([a, l]) => [a, colorOf(l.find(t => t.color) || l[0])]));
   const [k, id] = location.hash.slice(1).split('/'), t = (k === 't' || k === 'p') && trips.find(x => x.id === id);
   const one = form ? form.look() : t;
+  map.counts = new Map([...byArea].map(([a, l]) => [a, l.length]));
+  map.pick = k === 'r' && spotOf(id) ? spotOf(id).area : null;
   map.now = one ? areasOf(one) : [];
   for (const a of map.now) map.seen.set(a, colorOf(one));
-  if (!one) map.calls = homeCalls();
+  if (!one) map.calls = k === 'pick' ? [] : homeCalls();   // 지역을 고를 때는 사진이 지역을 가리지 않게 치운다
   map.draw();
 }
-// 지도 둘레의 원형 사진. 지역마다 하나씩, 그 지역의 가장 최근 여행 대표사진을 쓴다.
+// 지도 위의 폴라로이드 사진. 지역마다 하나씩 그 지역의 가장 최근 여행 대표사진을 앞에 놓고, 여러 번 갔으면 예전 사진을 두 장까지 뒤에 겹친다.
 function homeCalls() {
-  const spots = new Map();
+  const spots = new Map(), cover = t => (t.thumb ? pic(`${t.id} ${t.cover} ${t.count} ${t.thumb.size}`, t.thumb) : { img: null });
   for (const t of trips) {
-    const pos = posOf(t) || ((shots && shots[t.id]) || [])[1];
-    if (!pos || !t.thumb) continue;
-    const a = areasAt(pos)[0], s = spots.get(a || t.id);
-    if (!s) spots.set(a || t.id, { pos, color: map.seen.get(a) || colorOf(t), ...pic(`${t.id} ${t.cover} ${t.count} ${t.thumb.size}`, t.thumb), count: 1, to: 't/' + t.id });
-    else if (a) { s.count++; s.to = 'r/' + a.code; }
+    const pos = posOf(t) || ((shots && shots[t.id]) || [])[1], a = pos && areasAt(pos)[0], s = spots.get(a || t.id);
+    if (s) s.since = t.start;   // 그 지역에 처음 간 날. 사진을 놓는 차례에 쓴다
+    else if (pos && t.thumb) spots.set(a || t.id, { pos, color: map.seen.get(a) || colorOf(t), since: t.start, trip: t, pics: [cover(t)], to: 't/' + t.id });
+  }
+  for (const [a, s] of spots) {
+    const l = byArea.get(a) || [];
+    if (l.length > 1) { s.to = 'r/' + a.code; s.pics.push(...l.filter(t => t !== s.trip).slice(0, 2).map(cover)); }
   }
   return [...spots.values()];
 }
 // 정사각형으로 잘라 줄여 둔 사진. 아직 준비되지 않았으면 null을 주고, 준비되면 지도를 다시 그린다.
-const cut = new Map(), pic = (key, blob) => ({ key, img: round(key, blob) });
-function round(key, blob) {
+const cut = new Map(), pic = (key, blob) => ({ key, img: square(key, blob) });
+function square(key, blob) {
   if (cut.has(key)) return cut.get(key);
   cut.set(key, null);
   (async () => {
@@ -83,7 +88,7 @@ function round(key, blob) {
     g.imageSmoothingQuality = 'high';
     g.drawImage(img, (img.width - n) / 2, (img.height - n) / 2, n, n, 0, 0, 180, 180); img.close();
     cut.set(key, c);
-    for (const l of map.calls) if (l.key === key) l.img = c;
+    for (const l of map.calls) for (const p of l.pics) if (p.key === key) p.img = c;
     map.draw();
   })().catch(() => {});
   return null;
@@ -127,12 +132,13 @@ $('detail').onclick = async () => {
 $('tilesYes').onclick = () => { $('askTiles').close(); setTiles(true); db.set('tiles', true); db.set('tilesAsked', true); };
 $('tilesNo').onclick = () => $('askTiles').close();
 
-function clearMap() { map.draft = null; map.now = []; map.trail = []; map.calls = []; }
-function mapHome() {
+function clearMap() { map.draft = null; map.now = []; map.pick = null; map.trail = []; map.calls = []; }
+let view = null;   // 지역을 고르던 때의 지도 위치. 여행을 보거나 쓰다가 돌아오면 그대로 되돌린다
+function mapHome(stay) {
   clearMap();
   paintAreas();
   homeFit = () => map.fit(HOME);
-  homeFit();
+  if (!stay) homeFit();
 }
 
 /* ---------- 목록 ---------- */
@@ -158,33 +164,48 @@ function rows(list, fn) {
   return out;
 }
 
-async function showList(only, title) {
+async function showList(stay) {
   document.body.className = 'v-list';
-  const list = only || trips, kids = [];
-  if (only) { kids.push(el('div', { className: 'bar' }, btn('← 전체 목록', 'link', () => go('')))); if (title) kids.push(el('h1', { textContent: title })); }
-  else {
-    kids.push(el('div', { className: 'head' }, el('h1', { textContent: '국내 여행 지도' }),
-      el('p', { className: 'date', textContent: `여행 ${trips.length}번, 사진 ${trips.reduce((s, t) => s + (t.count || 0), 0)}장` }),
-      Object.assign(btn('', 'status', () => go('drive')), { id: 'drivestate', hidden: true })));
-    if (installEvent) kids.push(btn('홈 화면에 앱으로 설치', 'plain wide', async () => { const e = installEvent; installEvent = null; e.prompt(); await e.userChoice; route(); }));
-    kids.push(btn('+ 여행 추가', 'primary wide', () => go('new')));
-  }
-  if (!list.length) kids.push(el('p', { className: 'empty', textContent: '첫 여행을 넣어 보세요. 지역명과 날짜만 있으면 됩니다.' }));
-  kids.push(...rows(list, t => go('t/' + t.id)));
-  if (!only) {
-    const last = await db.get('lastBackup'), drive = ready(await db.get('sync'));
-    kids.push(el('section', { className: 'tools' }, el('h2', { textContent: '기록 관리' }),
-      trips.length ? btn('백업 파일 만들기', 'plain wide', backup) : null,
-      btn('백업 파일 불러오기', 'plain wide', restore),
-      btn('구글 드라이브 백업', 'plain wide', () => go('drive')),
-      el('p', { className: 'date', textContent: drive ? await driveNote()
-        : '사진과 기록은 이 휴대폰 안에만 있습니다. 앱이나 크롬 데이터를 지우면 함께 사라지니 여행을 넣은 뒤에는 백업해 두세요. ' + (last ? `마지막 백업 ${last}` : '아직 백업한 적이 없습니다.') }),
-      el('p', { className: 'date', textContent: '지역 경계: 통계청 SGIS(공공누리 제1유형), 가공 vuski/admdongkor(CC BY 4.0)를 시·군으로 합치고 단순화' })));
-  }
+  const kids = [el('div', { className: 'head' }, el('h1', { textContent: '국내 여행 지도' }),
+    el('p', { className: 'date', textContent: `여행 ${trips.length}번, 사진 ${trips.reduce((s, t) => s + (t.count || 0), 0)}장` }),
+    Object.assign(btn('', 'status', () => go('drive')), { id: 'drivestate', hidden: true }))];
+  if (installEvent) kids.push(btn('홈 화면에 앱으로 설치', 'plain wide', async () => { const e = installEvent; installEvent = null; e.prompt(); await e.userChoice; route(); }));
+  kids.push(el('div', { className: 'keep top' }, btn('+ 여행 추가', 'primary wide', () => open('pick'))));
+  if (!trips.length) kids.push(el('p', { className: 'empty', textContent: '첫 여행을 넣어 보세요. 지도에서 다녀온 지역을 누르면 됩니다.' }));
+  kids.push(...rows(trips, t => go('t/' + t.id)));
+  const last = await db.get('lastBackup'), drive = ready(await db.get('sync'));
+  kids.push(el('section', { className: 'tools' }, el('h2', { textContent: '기록 관리' }),
+    trips.length ? btn('백업 파일 만들기', 'plain wide', backup) : null,
+    btn('백업 파일 불러오기', 'plain wide', restore),
+    btn('구글 드라이브 백업', 'plain wide', () => go('drive')),
+    el('p', { className: 'date', textContent: drive ? await driveNote()
+      : '사진과 기록은 이 휴대폰 안에만 있습니다. 앱이나 크롬 데이터를 지우면 함께 사라지니 여행을 넣은 뒤에는 백업해 두세요. ' + (last ? `마지막 백업 ${last}` : '아직 백업한 적이 없습니다.') }),
+    el('p', { className: 'date', textContent: '지역 경계: 통계청 SGIS(공공누리 제1유형), 가공 vuski/admdongkor(CC BY 4.0)를 시·군으로 합치고 단순화' })));
   sheet.replaceChildren(...kids);
   sheet.scrollTop = 0;
   showState();
-  mapHome();
+  mapHome(stay);
+}
+
+/* ---------- 지역 고르기와 지역 시트 ---------- */
+const photosWait = () => (waiting.length ? el('p', { className: 'date', textContent: `지역을 고르면 사진 ${waiting.length}장을 함께 넣습니다.` }) : '');
+function showPick(stay) {
+  document.body.className = 'v-list v-pick';
+  sheet.replaceChildren(el('div', { className: 'bar' }, el('h1', { textContent: '어느 지역을 기록할까요?' }), el('span', { className: 'gap' }), btn('닫기', 'link', shut)),
+    el('p', { className: 'line', textContent: '위 지도에서 다녀온 지역을 누르세요.' }),
+    el('p', { className: 'date', textContent: '작은 지역은 두 손가락이나 + 버튼으로 지도를 키우면 누르기 쉽습니다.' }), photosWait());
+  sheet.scrollTop = 0;
+  mapHome(stay);
+}
+function showRegion(spot, stay) {
+  document.body.className = 'v-list v-region';
+  mapHome(stay);
+  const l = byArea.get(spot.area) || [], name = el('h1', { textContent: spot.title });
+  if (l.length > 1) { const n = el('span', { className: 'gold', textContent: l.length }); n.setAttribute('aria-label', `${l.length}번 방문`); name.append(' ', n); }
+  sheet.replaceChildren(el('div', { className: 'bar' }, name, el('span', { className: 'gap' }), btn('닫기', 'link', shut)),
+    l.length ? '' : el('p', { className: 'date', textContent: '아직 여행 기록이 없습니다.' }), ...rows(l, t => go('t/' + t.id)), photosWait(),
+    el('div', { className: 'keep bottom' }, btn('+ 여행 추가', 'primary wide', () => go('new/' + spot.code))));
+  sheet.scrollTop = 0;
 }
 
 /* ---------- 여행 하나 ---------- */
@@ -202,7 +223,7 @@ async function showTrip(t) {
   paintAreas();
   // 위치가 있는 사진은 찍은 곳에서, 없으면 대표사진을 여행 지역에서 꺼내 보여 준다. 많으면 고르게 여섯 장만 고른다.
   const spots = photos.map((p, i) => ({ p, i })).filter(x => x.p.gps), few = spots.length > 6 ? [0, 1, 2, 3, 4, 5].map(k => spots[Math.round(k * (spots.length - 1) / 5)]) : spots;
-  map.calls = (few.length || !photos.length || !pos ? few : [{ p: photos[0], i: 0 }]).map(({ p, i }) => ({ pos: p.gps || pos, color: colorOf(t), ...pic(p.id, p.thumb), count: 1, to: `p/${t.id}/${i}` }));
+  map.calls = (few.length || !photos.length || !pos ? few : [{ p: photos[0], i: 0 }]).map(({ p, i }) => ({ pos: p.gps || pos, color: colorOf(t), pics: [pic(p.id, p.thumb)], since: i, to: `p/${t.id}/${i}` }));
   const pts = [...map.trail, ...(pos ? [pos] : [])];
   homeFit = () => (map.trail.length ? map.fit(pts, 11) : pos ? map.fit([pos], 9) : map.fit(HOME));
   homeFit();
@@ -212,7 +233,7 @@ async function showTrip(t) {
     el('h1', { textContent: t.place }), el('p', { className: 'date', textContent: dateText(t) }),
     t.line ? el('p', { className: 'line', textContent: t.line }) : null,
     t.note ? el('p', { className: 'note', textContent: t.note }) : null,
-    pos ? null : el('p', { className: 'problem', textContent: "위치를 찾지 못했습니다. '수정'을 눌러 지도에서 찍어 주세요." }),
+    pos ? null : el('p', { className: 'problem', textContent: "위치를 찾지 못했습니다. '수정'을 눌러 지도에서 지역을 골라 주세요." }),
   ];
   const grid = el('div', { className: 'grid' });
   photos.forEach((p, i) => {
@@ -352,54 +373,97 @@ function palette(color, onPick) {
   box.setAttribute('role', 'group'); box.setAttribute('aria-label', '지도에 칠할 색');
   return { box, value: () => color };
 }
-function showForm(t) {
+// 여행 기간 하나로 시작일과 종료일을 고르는 달력. 적용을 눌러야 값이 바뀌고 닫힌다.
+const spanText = (a, b) => (a ? `${dateText({ start: a, end: b })} (${b && b !== a ? `${daysOf({ start: a, end: b }).length - 1}박 ${daysOf({ start: a, end: b }).length}일` : '당일'})` : '');
+function period(start, end) {
+  let a = start, b = end, month = '';
+  const id = 'cal', head = el('button', { type: 'button', className: 'period' }), box = el('div', { id, className: 'cal', hidden: true });
+  const title = el('strong'), grid = el('div', { className: 'days' }), tell = el('p', { className: 'date' });
+  title.setAttribute('aria-live', 'polite'); tell.setAttribute('role', 'status'); head.setAttribute('aria-controls', id);
+  const use = btn('적용', 'primary', () => { start = a; end = b === a ? '' : b; toggle(false); head.focus(); });
+  const turnTo = n => { const d = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5) - 1 + n, 1)); month = d.toISOString().slice(0, 7); draw(); };
+  const nav = (text, label, n) => { const x = btn(text, 'nav', () => turnTo(n)); x.setAttribute('aria-label', label); return x; };
+  function draw() {
+    const first = new Date(month + '-01T00:00:00Z'), last = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate(), today = kst(Date.now()).slice(0, 10);
+    title.textContent = `${+month.slice(0, 4)}년 ${+month.slice(5)}월`;
+    grid.replaceChildren(...[...'일월화수목금토'].map(w => el('span', { className: 'wd', textContent: w })), ...Array.from({ length: last }, (_, i) => {
+      const day = `${month}-${String(i + 1).padStart(2, '0')}`, z = b || a, x = btn(i + 1, 'day', () => tap(day));
+      if (!i) x.style.gridColumnStart = first.getUTCDay() + 1;
+      if (a && day >= a && day <= z) x.classList.add('in');
+      if (day === a) x.classList.add('from');
+      if (day === z) x.classList.add('to');
+      if (day === today) x.classList.add('today');
+      x.dataset.day = day; x.setAttribute('aria-label', `${+month.slice(5)}월 ${i + 1}일`); x.setAttribute('aria-pressed', x.classList.contains('in'));
+      return x;
+    }));
+    tell.textContent = !a ? '시작한 날을 누르세요.' : !b ? `${a} 시작. 끝난 날을 누르세요. 당일이면 바로 적용하세요.` : spanText(a, b);
+    use.disabled = !a;
+  }
+  // 첫 번째는 시작일, 두 번째는 종료일, 세 번째는 처음부터 다시. 종료일을 더 앞선 날로 누르면 두 날을 바꿔 쓴다.
+  function tap(day) {
+    if (!a || b) { a = day; b = ''; } else if (day < a) { b = a; a = day; } else b = day;
+    draw();
+    grid.querySelector(`[data-day="${day}"]`).focus({ preventScroll: true });
+  }
+  function toggle(on) {
+    box.hidden = !on; head.setAttribute('aria-expanded', on);
+    head.textContent = spanText(start, end) || '날짜를 고르세요'; head.classList.toggle('none', !start);
+    if (!on) return;
+    a = start; b = end || start; month = (start || kst(Date.now())).slice(0, 7);
+    draw();
+    box.scrollIntoView({ block: 'nearest' });
+  }
+  head.onclick = () => toggle(box.hidden);
+  box.append(el('div', { className: 'calbar' }, nav('«', '이전 해', -12), nav('‹', '이전 달', -1), title, nav('›', '다음 달', 1), nav('»', '다음 해', 12)), grid, tell, use);
+  toggle(false);
+  const label = el('span', { id: 'periodname', textContent: '여행 기간' });
+  head.id = 'period'; head.setAttribute('aria-labelledby', 'periodname period');
+  return { box: el('div', { className: 'field' }, label, head, box), value: () => ({ start, end }), open: () => toggle(true),
+    left: () => !box.hidden && !!a && (a !== start || (b === a ? '' : b) !== end) };   // 골라 놓고 적용을 누르지 않았는지
+}
+function showForm(t, spot) {
   document.body.className = 'v-form';
   clearMap();
-  let pos = t ? t.pos || '' : '', queue = waiting;
+  const at = s => s.pos.map(x => x.toFixed(4)).join(', ');
+  let place = t ? t.place : spot.name, pos = t ? t.pos || '' : at(spot), queue = waiting;
   const field = (text, input) => el('label', { className: 'field' }, el('span', { textContent: text }), input);
-  const place = el('input', { type: 'text', value: t ? t.place : '', placeholder: '예: 강릉', maxLength: 50, autocomplete: 'off', enterKeyHint: 'next' });
-  const start = el('input', { type: 'date', value: t ? t.start : '' }), end = el('input', { type: 'date', value: t ? t.end || '' : '' });
+  const when = period(t ? t.start : '', t ? t.end || '' : '');
   const look = palette(t ? t.color || '' : '', () => paintAreas());
   const line = el('input', { type: 'text', value: t ? t.line : '', placeholder: '예: 겨울 바다를 보며 걸은 이틀', maxLength: 200 });
   const note = el('textarea', { rows: 5, value: t ? t.note : '' });
   const where = el('div', { className: 'where' }), err = el('p', { className: 'problem', hidden: true }), files = el('p', { className: 'date' });
   where.setAttribute('role', 'status'); err.setAttribute('role', 'alert');
   function showWhere(move) {
-    const f = locate(pos, place.value), kids = [], say = (s, c) => el('span', { textContent: s, className: c || '' });
-    if (pos && f.pos) kids.push(say(/\d/.test(pos) ? '지도에서 찍은 위치를 씁니다.' : `${pos} 위치를 씁니다.`), btn('지역명으로 다시 찾기', 'link', () => { pos = ''; showWhere(true); }));
-    else if (f.pos) kids.push(say('위치를 찾았습니다. 다르면 지도를 누르세요.'));
-    else if (f.choices) kids.push(say('어느 곳인가요?'), ...f.choices.map(c => btn(c, 'chip', () => { pos = c; showWhere(true); })));
-    else if (place.value.trim()) kids.push(say('위치를 모르는 이름입니다. 지도를 눌러 찍어 주세요.', 'warnmark'));
-    else kids.push(say('지역명을 적거나 지도를 누르세요.'));
-    where.replaceChildren(...kids);
-    map.draft = f.pos || null;
+    const p = locate(pos, place).pos, l = p ? areasAt(p) : [], full = l.length === 1 ? spotOf(l[0].code).title : '';
+    where.replaceChildren(el('strong', { textContent: place }), full && !full.includes(place) ? el('span', { textContent: full }) : '',
+      el('span', { className: p ? 'hint' : 'hint warnmark', textContent: p ? '지역을 바꾸려면 지도에서 누르세요.' : '지도에서 다녀온 지역을 눌러 주세요.' }));
+    map.draft = p || null;
     paintAreas();
     if (move) homeFit(); else map.draw();
   }
   homeFit = () => map.fit(map.draft ? [map.draft] : HOME, 8.5);
-  place.oninput = () => showWhere(true);
   const showFiles = () => { files.textContent = queue.length ? `저장하면 사진 ${queue.length}장을 넣습니다.` : ''; };
   const save = el('button', { type: 'submit', className: 'primary', textContent: '저장' });
   const fail = m => { err.textContent = m; err.hidden = false; err.scrollIntoView({ block: 'center' }); };
   const f = el('form', { className: 'form', noValidate: true },
-    el('h1', { textContent: t ? '여행 수정' : '여행 추가' }), field('어디로 갔나요', place), where,
-    el('div', { className: 'two' }, field('시작한 날', start), field('끝난 날 (하루면 비움)', end)),
-    look.box, field('한 줄 메모', line), field('자세한 메모', note),
+    el('h1', { textContent: t ? '여행 수정' : '여행 추가' }), where,
+    look.box, when.box, field('한 줄 메모', line), field('자세한 메모', note),
     ...(t ? [] : photoButtons('+ 사진 고르기', l => { queue = queue.concat(l); showFiles(); })), files, err,
     el('div', { className: 'bar' }, save, btn('취소', 'plain', () => { waiting = []; history.length > 1 ? history.back() : swap(''); })));
   f.onsubmit = e => {
     e.preventDefault();
     err.hidden = true;
-    const name = place.value.trim().replace(/\s+/g, ' ');
-    if (!name) return fail('지역명을 적어 주세요.');
-    if (/[\\/:*?"<>|]/.test(name) || name.endsWith('.')) return fail('지역명에서 \\ / : * ? " < > | 와 끝의 마침표는 빼 주세요.');
-    if (!start.value) return fail('시작한 날을 골라 주세요.');
-    if (end.value && end.value < start.value) return fail('끝난 날이 시작한 날보다 빠릅니다.');
+    if (!locate(pos, place).pos && !t) return fail('지도에서 다녀온 지역을 눌러 주세요.');
+    if (when.left()) return fail("달력에서 고른 날짜를 쓰려면 '적용'을 눌러 주세요.");
+    const { start, end } = when.value();
+    if (!start) { when.open(); return fail('여행 기간을 골라 주세요.'); }
+    // 드라이브 폴더 이름(연-월_지역)이 겹치지 않게, 같은 달에 같은 곳을 또 갔으면 이름 뒤에 번호를 붙인다.
+    let name = place;
+    for (let k = 2; trips.some(o => o.id !== (t && t.id) && folderName(o) === folderName({ place: name, start })); k++) name = `${place} ${k}`;
     const n = Object.assign({ id: crypto.randomUUID(), cover: '' }, t, {
-      place: name, start: start.value, end: end.value === start.value ? '' : end.value, line: line.value.trim(), note: note.value.trim(), pos, color: look.value(), memoEdited: Date.now(),
+      place: name, start, end, line: line.value.trim(), note: note.value.trim(), pos, color: look.value(), memoEdited: Date.now(),
     });
     if (daysOf(n).length > 366) return fail('여행 기간이 1년을 넘습니다. 날짜를 확인해 주세요.');
-    if (trips.some(o => o.id !== n.id && folderName(o) === folderName(n))) return fail('같은 달에 같은 이름의 여행이 있습니다. 구분할 말을 붙여 주세요. 예: 강릉 두번째');
     work(async () => {
       await db.putTrip(n);
       soon();
@@ -419,8 +483,14 @@ function showForm(t) {
     kids.push(box);
   }
   form = {
-    pick(p) { pos = p.map(x => x.toFixed(4)).join(', '); showWhere(false); },
-    look: () => ({ id: t ? t.id : '', place: place.value, pos, color: look.value() }),   // 지도에 미리 칠해 볼 모습
+    pick(s) {
+      const was = locate(pos, place).pos, l = was ? areasAt(was) : [];
+      if (l.length === 1 && l[0] === s.area && s.code !== 'dokdo') return;   // 같은 지역이면 적어 둔 이름과 자세한 위치를 그대로 둔다
+      const named = locate('', place), old = named.pos || named.choices;   // '외할머니 댁'처럼 지역명이 아닌 이름은 바꾸지 않는다
+      if (!t || (old && !place.includes(s.area.short))) place = s.name;
+      pos = at(s); showWhere(false);
+    },
+    look: () => ({ id: t ? t.id : '', place, pos, color: look.value() }),   // 지도에 미리 칠해 볼 모습
   };
   sheet.replaceChildren(...kids);
   sheet.scrollTop = 0;
@@ -515,7 +585,7 @@ function soon() {
       const r = await send(c, false);
       if (!r.took || busy || form || $('viewer').open) return;
       await reload();
-      if (/^(t\/.*)?$/.test(location.hash.slice(1))) await keepScroll();
+      if (/^([tr]\/.*)?$/.test(location.hash.slice(1))) await keepScroll();
       toast(`드라이브에서 더 나중에 고친 메모 ${r.took}개를 반영했습니다.`);
     }).catch(() => {});
   }, 3000);
@@ -599,7 +669,7 @@ async function takeShared() {
     waiting = pics;
     document.body.className = 'v-list';
     mapHome();
-    sheet.replaceChildren(el('h1', { textContent: `사진 ${pics.length}장을 어디에 넣을까요?` }), photoButtons('', () => {})[2], btn('+ 새 여행으로', 'primary wide', () => swap('new')),
+    sheet.replaceChildren(el('h1', { textContent: `사진 ${pics.length}장을 어디에 넣을까요?` }), photoButtons('', () => {})[2], btn('+ 새 여행으로', 'primary wide', () => swap('pick')),
       ...rows(trips, t => { const l = waiting; waiting = []; swap('t/' + t.id); addPhotos(t, l); }), btn('취소', 'plain wide', () => { waiting = []; swap(''); }));
     return;
   }
@@ -610,16 +680,22 @@ async function takeShared() {
 async function route() {
   const old = urls; urls = [];
   form = null;
-  const [k, id, n] = location.hash.slice(1).split('/'), t = trips.find(x => x.id === id);
+  const [k, id, n] = location.hash.slice(1).split('/'), t = trips.find(x => x.id === id), flat = x => x === '' || SHEETS.includes(x), before = kind;
+  if (flat(before) && !flat(k)) view = map.view;
+  const back = flat(k) && k && !flat(before) && view, stay = flat(k) && before !== undefined && (flat(before) || k === 'r');
+  kind = k;
+  if (!['pick', 'r', 'new', 'shared'].includes(k)) waiting = [];
   if (k !== 'p' && $('viewer').open) { $('viewer').close(); $('strip').replaceChildren(); }
   if (k === 'p' && t) { urls = old; if (!document.body.classList.contains('v-trip')) await showTrip(t); await showPhoto(t, +n || 0); return; }
-  if (k === 'new') showForm(null);
+  if (k === 'new') { if (spotOf(id)) showForm(null, spotOf(id)); else { swap('pick'); return; } }
   else if (k === 'e' && t) showForm(t);
   else if (k === 't' && t) await showTrip(t);
-  else if (k === 'r' && byArea.size && [...byArea.keys()].some(a => a.code === id)) { const [a, l] = [...byArea].find(([x]) => x.code === id); await showList(l, `${a.name} 여행 ${l.length}번`); }
+  else if (k === 'r' && spotOf(id)) showRegion(spotOf(id), stay);
+  else if (k === 'pick') showPick(stay);
   else if (k === 'shared') await takeShared();
   else if (k === 'drive') await showDrive();
-  else await showList();
+  else await showList(stay);
+  if (back) map.view = back;
   setTimeout(() => old.forEach(u => URL.revokeObjectURL(u)), 1000);
   scan();
 }

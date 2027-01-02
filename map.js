@@ -75,30 +75,25 @@ export function areasAt([lat, lon]) {
   return best ? [best] : [];
 }
 
+// 지도에서 고른 자리. 같은 이름의 시·군은 도를 붙여 구분하고, 독도는 울릉군 안의 자리로 따로 둔다.
+const TITLE = { 12200: '광주광역시', 41610: '경기 광주시', 51820: '강원 고성군', 48820: '경남 고성군' };
+const NAME = { 41610: '경기광주', 51820: '강원고성', 48820: '경남고성' };
+export function spotOf(code) {
+  if (code === 'dokdo') return { code, area: ULLEUNG, title: '울릉군 독도', name: '독도', pos: window.PLACES.독도 };
+  const a = AREAS.find(x => x.code === code);
+  return a && { code, area: a, title: TITLE[code] || a.name, name: NAME[code] || a.short, pos: a.at };
+}
+
 const rgb = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
 const dark = c => `rgb(${rgb(c).map(x => Math.round(x * 0.62)).join(' ')})`;
 
-// 원형 사진을 세로 한 줄에 놓는다. 이어진 지역과 가까운 높이를 고르되 위아래 차례를 지켜 선이 엇갈리지 않게 한다.
-// avoid(y)는 그 높이에 놓을 때의 벌점. 다 놓을 자리가 없으면 null
-const STEP = 4;
-function column(list, top, bottom, size, avoid) {
-  const gap = Math.ceil((size + 8) / STEP), m = Math.floor((bottom - top - size) / STEP) + 1;
-  if (m < 1 || (list.length - 1) * gap >= m) return null;
-  const ys = Array.from({ length: m }, (_, j) => top + size / 2 + j * STEP), from = [];
-  let cost = null;
-  for (const c of list) {
-    const now = [], back = [];
-    for (let j = 0, best = Infinity, at = -1; j < m; j++) {
-      if (cost && j >= gap && cost[j - gap] < best) { best = cost[j - gap]; at = j - gap; }
-      now.push((cost ? best : 0) + (ys[j] - c.y) ** 2 + avoid(ys[j])); back.push(at);
-    }
-    cost = now; from.push(back);
-  }
-  let j = cost.indexOf(Math.min(...cost));
-  const out = [];
-  for (let i = list.length - 1; i >= 0; i--) { out[i] = ys[j]; j = from[i][j]; }
-  return out;
-}
+// 두 선분이 엇갈리는지, 선분이 네모 [왼쪽, 위, 오른쪽, 아래]를 지나는지
+const turn = (ax, ay, bx, by, cx, cy) => (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) > 0;
+const cross = (a, b) => turn(a[0], a[1], b[0], b[1], b[2], b[3]) !== turn(a[2], a[3], b[0], b[1], b[2], b[3]) && turn(a[0], a[1], a[2], a[3], b[0], b[1]) !== turn(a[0], a[1], a[2], a[3], b[2], b[3]);
+const within = (x, y, r, m = 0) => x > r[0] - m && x < r[2] + m && y > r[1] - m && y < r[3] + m;
+const through = (l, r) => { for (let i = 0; i <= 8; i++) if (within(l[0] + (l[2] - l[0]) * i / 8, l[1] + (l[3] - l[1]) * i / 8, r, 2)) return true; return false; };
+const overlap = (a, b, m) => a[0] < b[2] + m && a[2] > b[0] - m && a[1] < b[3] + m && a[3] > b[1] - m;
+const DIRS = Array.from({ length: 32 }, (_, i) => [Math.cos(i * Math.PI / 16), Math.sin(i * Math.PI / 16)]);
 
 export class TravelMap {
   constructor(canvas, onTap) {
@@ -106,7 +101,8 @@ export class TravelMap {
     this.v = { x: mx(127.8), y: my(36), s: 256 * 2 ** 6 };
     this.draft = null; this.trail = [];
     this.seen = new Map(); this.now = []; this.names = [];   // 다녀온 지역과 그 색, 지금 보는 여행의 지역, 화면에 적은 지역 이름
-    this.calls = []; this.rounds = [];   // 지도 둘레의 원형 사진 { pos, color, img, count, to }, 그 가운데 화면에 놓은 것
+    this.pick = null; this.counts = new Map();   // 눌러서 고른 지역, 지역마다 다녀온 횟수
+    this.calls = []; this.rounds = [];   // 폴라로이드 사진 { pos, color, pics: [{ img }], since, to }, 그 가운데 화면에 놓은 것
     this.tiles = new Map(); this.useTiles = false;
     const taken = new Set([...AREAS.map(a => a.short), '울릉', '제주도', '경기광주', '강원고성', '경남고성', '강화도', '거제도', '독도']);
     this.spots = Object.entries(window.PLACES).filter(([n]) => !taken.has(n)).map(([n, p]) => [n, mx(p[1]), my(p[0])]);
@@ -116,7 +112,7 @@ export class TravelMap {
     canvas.addEventListener('pointerdown', e => this.down(e));
     canvas.addEventListener('pointermove', e => this.move(e));
     canvas.addEventListener('pointerup', e => this.up(e));
-    canvas.addEventListener('pointercancel', e => { this.ptr.delete(e.pointerId); this.moved = true; });
+    canvas.addEventListener('pointercancel', e => { this.ptr.delete(e.pointerId); this.moved = true; this.draw(); });
     canvas.addEventListener('wheel', e => { e.preventDefault(); const r = canvas.getBoundingClientRect(); this.zoom(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top); }, { passive: false });
     new ResizeObserver(() => this.resize()).observe(canvas);
   }
@@ -138,6 +134,8 @@ export class TravelMap {
     this.draw();
   }
   center(p, z = 15) { this.last = null; this.v = { x: mx(p[1]), y: my(p[0]), s: Math.max(this.v.s, 256 * 2 ** z) }; this.draw(); }
+  get view() { return [{ ...this.v }, this.last]; }
+  set view([v, last]) { this.v = { ...v }; this.last = last; this.draw(); }
   px(p) { return [(mx(p[1]) - this.v.x) * this.v.s + this.w / 2, (my(p[0]) - this.v.y) * this.v.s + this.h / 2]; }
   zoom(f, x = this.w / 2, y = this.h / 2) {
     const v = this.v, s = Math.min(256 * 2 ** 18, Math.max(256 * 2 ** 4.5, v.s * f));
@@ -171,42 +169,87 @@ export class TravelMap {
   }
   up(e) {
     const had = this.ptr.delete(e.pointerId);
+    if (!this.ptr.size) this.draw();   // 움직이기를 마치면 사진 자리를 다시 잡는다
     if (!had || this.moved || this.ptr.size) return;
     const r = this.c.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
-    const call = this.rounds.find(c => Math.hypot(c.cx - x, c.cy - y) <= c.r + 3);
+    const call = this.rounds.find(c => within(x, y, c.box, 3));
     const pos = [latOf(this.v.y + (y - this.h / 2) / this.v.s), lonOf(this.v.x + (x - this.w / 2) / this.v.s)];
     const tag = this.names.find(n => x >= n[0] - 4 && x <= n[0] + n[2] + 4 && y >= n[1] - 4 && y <= n[1] + n[3] + 4);
-    this.onTap({ call, pos, area: tag ? tag[4] : areasAt(pos)[0] });
+    const area = tag ? tag[4] : areasAt(pos)[0], islet = tag ? tag[5] : area === ULLEUNG && pos[1] > 131.4;
+    this.onTap({ call, pos, code: islet ? 'dokdo' : area && area.code });
   }
 
-  // 원형 사진의 자리: 지도 왼쪽과 오른쪽 가장자리에 나누어 놓는다. 앞에 있는 것일수록 먼저 자리를 얻는다.
+  // 폴라로이드의 자리. 먼저 다녀온 곳부터 그 지역 가까이에 놓고, 나중에 간 곳일수록 조금씩 바깥에 놓는다.
+  // 손가락으로 움직이는 동안에는 잡아 둔 자리 그대로 지도를 따라다니고, 손을 떼면 다시 잡는다.
   place() {
-    const { w, h, v } = this, far = v.s < 256 * 2 ** 7.5, top = 8, bottom = h - 80, X = lon => (mx(lon) - v.x) * v.s + w / 2;
-    const all = this.calls.map(c => { const [x, y] = this.px(c.pos); return { ...c, x, y }; }).filter(c => c.x > 4 && c.x < w - 4 && c.y > 4 && c.y < h - 20);
-    const islets = far ? [[37.5, 130.87], [37.24, 131.87]].map(p => this.px(p)) : [];
-    const mid = far ? X(127.7) : w / 2;
-    for (let n = Math.min(all.length, 24); n > 0; n--) {
-      const list = all.slice(0, n).sort((a, b) => a.x - b.x);
-      for (const size of h < 300 ? [44, 38] : [58, 50, 44]) {
-        // 넓은 화면에서는 사진을 육지 가까이에 두어 선이 너무 길어지지 않게 한다.
-        const edge = size / 2 + 7, xl = far ? Math.max(edge, X(125.9) - 80) : edge, xr = far ? Math.min(w - edge, X(129.7) + 110) : w - edge;
-        const half = (bottom - top) / 2, bend = (y, right) => { const t = (y - top - half) / half; return far ? t * t * (!right && t > 0 ? 6 : 26) : 0; };
-        const xAt = (y, right) => (right ? xr - bend(y, true) : xl + bend(y, false));
-        const avoid = right => y => {
-          const x = xAt(y, right);
-          return islets.reduce((s, [a, b]) => s + (Math.abs(a - x) < size / 2 + 20 && Math.abs(b + 5 - y) < size / 2 + 14 ? 1e6 : 0), 0)
-            + list.reduce((s, c) => s + (Math.hypot(c.x - x, c.y - y) < size / 2 + 9 ? 1e5 : 0), 0);
-        };
-        const first = list.filter(c => c.x < mid).length;
-        for (const cut of [0, -1, 1, -2, 2, -3, 3, -4, 4].map(k => first + k)) {   // 한쪽이 꽉 차면 가운데에 가까운 것부터 반대쪽으로 넘긴다
-          if (cut < 0 || cut > n) continue;
-          const sides = [list.slice(0, cut), list.slice(cut)].map(l => l.sort((a, b) => a.y - b.y));
-          const ys = sides.map((l, i) => (l.length ? column(l, top, bottom, size, avoid(!!i)) : []));
-          if (ys[0] && ys[1]) return sides.flatMap((l, i) => l.map((c, k) => ({ ...c, cx: xAt(ys[i][k], !!i), cy: ys[i][k], r: size / 2 })));
+    const { w, h, v } = this, all = this.calls.map(c => { const [x, y] = this.px(c.pos); return { ...c, x, y }; });
+    const put = (c, [dx, dy, size]) => { const cx = c.x + dx, cy = c.y + dy, a = size / 2 + 4, b = size / 2 + 8; return { ...c, cx, cy, size, box: [cx - a, cy - b, cx + a, cy + b] }; };
+    const key = [v.x, v.y, v.s, w, h].join();
+    if (this.seats && this.seats.calls === this.calls && (this.ptr.size || this.seats.key === key)) return all.filter(c => this.seats.at.has(c.to)).map(c => put(c, this.seats.at.get(c.to)));
+    const list = all.filter(c => c.x > 4 && c.x < w - 4 && c.y > 4 && c.y < h - 20), marks = this.marks();
+    let out = [];
+    const sizes = h < 300 ? [44, 38] : [60, 52, 44];
+    for (const size of sizes) {
+      const last = size === sizes[sizes.length - 1], room = Math.max(1, Math.min(24, Math.floor(w * (h - 78) * 0.25 / ((size + 8) * (size + 16)))));   // 사진이 지도의 4분의 1을 넘게 덮지 않게 한다
+      if (list.length > room && !last) continue;
+      let n = Math.min(list.length, room), got = null;
+      do got = this.seat(list.slice(0, n), size, marks); while (!got && last && --n > 0);
+      if (got) { out = got.map(([c, dx, dy]) => [c, [dx, dy, size]]); break; }
+    }
+    this.seats = { calls: this.calls, key, at: new Map(out.map(([c, at]) => [c.to, at])) };
+    return out.map(([c, at]) => put(c, at));
+  }
+  // 사진이 되도록 덮지 않아야 할 자리: 다녀온 지역의 이름, 울릉도와 독도
+  marks() {
+    const { w, h, v } = this, far = v.s < 256 * 2 ** 7.5, out = [];
+    for (const t of this.tags) {
+      if (!this.seen.has(t.a) && !(far && t.a === ULLEUNG)) continue;
+      const x = (t.x - v.x) * v.s + w / 2, r = t.room * v.s, half = t.text.length * 6 + 4 + (this.counts.get(t.a) > 1 ? 9 : 0);
+      const y = (t.y - v.y) * v.s + h / 2 + (t.a === ULLEUNG ? 11 : half * 2 > r * 2.6 ? r + 9 : 0);
+      if (x > -40 && x < w + 40 && y > -20 && y < h + 20) out.push([x - half, y - 11, x + half, y + 11]);
+      const cy = (t.y - v.y) * v.s + h / 2, q = Math.min(r, 16);   // 색칠한 곳의 한가운데
+      if (!t.islet && this.seen.has(t.a)) out.push([x - q, cy - q, x + q, cy + q]);
+    }
+    return out;
+  }
+  // 네모가 땅을 덮는 비율. 지역마다 안쪽에 들어가는 원을 성긴 칸에 찍어 두고 센다
+  land() {
+    const { w, h, v } = this, U = 10, cols = Math.ceil(w / U), map = new Uint8Array(cols * Math.ceil(h / U));
+    for (const { a, x, y, room, islet } of this.tags) if (!islet && a !== ULLEUNG) {
+      const cx = (x - v.x) * v.s + w / 2, cy = (y - v.y) * v.s + h / 2, r = room * v.s * 1.4 + U / 2;
+      for (let j = Math.max(0, Math.floor((cy - r) / U)); j * U < Math.min(h, cy + r); j++) for (let i = Math.max(0, Math.floor((cx - r) / U)); i * U < Math.min(w, cx + r); i++) if (Math.hypot((i + 0.5) * U - cx, (j + 0.5) * U - cy) < r) map[j * cols + i] = 1;
+    }
+    return ([l, t, r, b]) => { let n = 0, s = 0; for (let y = t + 5; y < b; y += U) for (let x = l + 5; x < r; x += U) { n++; s += map[Math.floor(y / U) * cols + Math.floor(x / U)]; } return s / n; };
+  }
+  seat(list, size, marks) {
+    const { w, h, v } = this, far = v.s < 256 * 2 ** 7.5, a = size / 2 + 4, b = size / 2 + 8, [ox, oy] = far ? this.px([36.3, 127.8]) : [w / 2, h / 2];
+    const order = [...list].sort((p, q) => (p.since < q.since ? -1 : p.since > q.since ? 1 : 0)), done = order.map(() => null), land = far ? this.land() : null;
+    const find = i => {   // i번째 사진의 가장 나은 자리. 벌점은 거리, 안쪽 방향, 덮는 땅과 이름, 선의 엇갈림 차례로 본다
+      const c = order[i], rest = done.filter((d, k) => d && k !== i), goal = 20 + Math.min(i * 6, 90), away = Math.hypot(c.x - ox, c.y - oy) || 1, pull = 24 * Math.min(1, away / 80), m = c.pics.length > 1 ? 8 : 3;
+      let best = null, bc = Infinity;
+      for (let g = 20; g < w + h; g += 7) {
+        const base = Math.abs(g - goal);
+        if (g > goal && base >= bc) break;
+        for (const [ux, uy] of DIRS) {
+          let cost = base + pull * (1 - (ux * (c.x - ox) + uy * (c.y - oy)) / away);   // 지도 한가운데보다 바다 쪽을 먼저 고른다
+          if (cost >= bc) continue;
+          const t = Math.min(a / Math.max(Math.abs(ux), 1e-6), b / Math.max(Math.abs(uy), 1e-6)) + g, dx = ux * t, dy = uy * t, x = c.x + dx, y = c.y + dy, r = [x - a, y - b, x + a, y + b];
+          if (r[0] < m || r[2] > w - m || r[1] < m || r[3] > h - 78) continue;   // 아래쪽 버튼 줄은 비워 둔다
+          if (list.some(o => within(o.x, o.y, r, 7)) || rest.some(o => overlap(r, o[3], m + 3))) continue;
+          const l = [c.x, c.y, x, y];
+          if (land) cost += 30 * land(r);
+          for (const o of marks) if (overlap(r, o, 1)) cost += 45;
+          for (const o of rest) cost += (through(l, o[3]) ? 90 : 0) + (cross(l, o[4]) ? 60 : 0) + (through(o[4], r) ? 90 : 0);
+          if (cost < bc) { bc = cost; best = [c, dx, dy, r, l]; }
         }
       }
+      return best;
+    };
+    for (let round = 0; round < 3; round++) for (const i of order.keys()) {   // 차례로 놓고, 모두 놓은 뒤 두 번 더 옮겨 본다
+      const got = find(i);
+      if (got) done[i] = got; else if (!done[i]) return null;
     }
-    return [];
+    return done;
   }
   draw() { if (!this.raf) this.raf = requestAnimationFrame(() => { this.raf = 0; this.paint(); }); }
   tile(z, x, y) {
@@ -251,6 +294,15 @@ export class TravelMap {
       for (const a of this.seen.keys()) line(shape.paths.get(a), '#fff', far ? 0.8 : 1.4);
       for (const a of this.now) line(shape.paths.get(a), dark(this.seen.get(a) || MINT), far ? 1.2 : 2);
     });
+    if (this.pick) onLand(() => {   // 눌러서 고른 지역: 밝은 채움, 흰 둘레, 진한 테두리
+      const path = shape.paths.get(this.pick);
+      g.globalAlpha = this.useTiles ? 0.45 : 1;
+      if (!this.seen.has(this.pick)) { g.fillStyle = '#b5dbe6'; g.fill(path); }
+      g.globalAlpha = 1;
+      line(path, '#fff', 6.5); line(path, '#17323a', 2.8);
+      g.globalAlpha = this.useTiles ? 0.25 : 1; g.fillStyle = this.seen.get(this.pick) || '#b5dbe6'; g.fill(path);   // 테두리 안쪽 절반은 다시 채워 작은 섬과 도시도 색이 보이게 한다
+      g.globalAlpha = 1; line(path, '#17323a', 1.6);
+    });
 
     const boxes = [];
     const free = (x, y, bw, bh) => {
@@ -259,7 +311,8 @@ export class TravelMap {
     };
     const size = far ? 11 : 13;
     this.rounds = this.place();
-    for (const c of this.rounds) boxes.push([c.cx - c.r - 3, c.cy - c.r - 3, c.r * 2 + 6, c.r * 2 + 6], [c.x - 4, c.y - 4, 8, 8]);
+    for (const { x, y, box: [l, t, r, b] } of this.rounds) boxes.push([l - 2, t - 2, r - l + 4, b - t + 4], [x - 4, y - 4, 8, 8]);
+    if (this.draft) { const [x, y] = this.px(this.draft); boxes.push([x - 8, y - 8, 16, 16]); }
     if (far) {   // 독도는 전국 지도에서 점보다 작아 따로 찍어 준다
       const [x, y] = this.px(window.PLACES.독도);
       g.beginPath(); g.arc(x, y, 2.5, 0, 7); g.fillStyle = this.seen.get(ULLEUNG) || '#ebedee'; g.fill(); g.strokeStyle = '#9aa4a8'; g.lineWidth = 0.8; g.stroke();
@@ -269,20 +322,27 @@ export class TravelMap {
     if (!this.useTiles) {
       g.textAlign = 'center'; g.textBaseline = 'middle';
       const here = areasAt([latOf(v.y), lonOf(v.x)])[0];
-      // 다녀온 지역부터, 그다음은 넓은 지역부터 적는다. 글자가 들어갈 자리가 없으면 확대했을 때 나온다.
-      for (const seen of [true, false]) for (const t of this.tags) {
-        if (this.seen.has(t.a) !== seen) continue;
+      const rivals = this.tags.filter(t => this.seen.has(t.a) || t.a === this.pick).map(t => [X(t.x), Y(t.y), t]);
+      // 고른 지역, 여러 번 간 지역, 다녀온 지역, 그다음은 넓은 지역부터 적는다. 글자가 들어갈 자리가 없으면 확대했을 때 나온다.
+      for (const rank of [0, 1, 2, 3]) for (const t of this.tags) {
+        if ((t.a === this.pick ? 0 : this.counts.get(t.a) > 1 && !t.islet ? 1 : this.seen.has(t.a) ? 2 : 3) !== rank) continue;
+        const seen = rank < 3, times = t.islet ? 0 : this.counts.get(t.a) || 0;
         let x = X(t.x), y = Y(t.y) + (t.a === ULLEUNG && far ? 11 : 0);
         g.font = `${seen ? 700 : 500} ${size}px ${FONT}`;
-        const tw = g.measureText(t.text).width;
+        const word = g.measureText(t.text).width, tw = word + (times > 1 ? size + 8 : 0);   // 두 번 이상 간 곳은 이름 옆에 금빛 숫자를 붙인다
         if (!seen && tw > t.room * v.s * 2.6) continue;
         if (x < tw / 2 || x > w - tw / 2 || y < 8 || y > h - 8) { if (t.a !== here || t.islet || t.room * v.s < 150) continue; x = w / 2; y = 20; }   // 크게 확대하면 위쪽에 지금 보는 지역을 적는다
         // 다녀온 지역의 이름은 이은 점과 겹치거나 색칠한 곳을 덮을 만큼 지역이 작으면 위아래로 비켜 적는다.
         const q0 = t.room * v.s + size / 2 + 3, small = tw > t.room * v.s * 2.6;
-        const dy = (!seen || t.a === ULLEUNG ? [0] : small ? [q0, -q0, q0 + 7, -q0 - 7, 0] : [0, 11, -11, 18, -18]).find(q => free(x - tw / 2 - 1, y + q - size / 2 - 1, tw + 2, size + 2));
-        if (dy === undefined) continue;
-        y += dy;
-        this.names.push([x - tw / 2, y - size / 2, tw, size, t.a]);
+        const side = tw / 2 + Math.min(t.room * v.s, 12) + 2, ways = (!seen || t.a === ULLEUNG ? [0] : small ? [q0, -q0, q0 + 7, -q0 - 7, 0] : [0, 11, -11, 18, -18]).map(q => [0, q]);
+        if (seen && t.a !== ULLEUNG) ways.push([-side, 0], [side, 0], [-side, 12], [side, 12], [-side, -12], [side, -12], [0, 26], [0, -26]);
+        // 다녀온 다른 지역에 더 가까운 자리는 그 지역의 이름처럼 보이므로 마지막에만 쓴다.
+        const mine = ([p, q]) => rivals.every(o => o[2] === t || Math.hypot(p, q) < 0.7 * Math.hypot(x + p - o[0], y + q - o[1]));
+        const way = (rank < 3 ? [...ways.filter(mine), ...ways.filter(k => !mine(k))] : ways).find(([p, q]) => x + p > tw / 2 && x + p < w - tw / 2 && free(x + p - tw / 2 - 1, y + q - size / 2 - 1, tw + 2, size + 2));
+        if (!way) continue;
+        x += way[0]; y += way[1];
+        this.names.push([x - tw / 2, y - size / 2, tw, size, t.a, t.islet]);
+        if (times > 1) { this.badge(x + tw / 2 - size / 2 - 2, y - 0.5, size / 2 + 2.5, times); x -= (tw - word) / 2; }
         if (seen) { g.lineWidth = 3; g.strokeStyle = '#fff'; g.strokeText(t.text, x, y); }
         g.fillStyle = seen ? '#17323a' : '#566166';
         g.fillText(t.text, x, y);
@@ -296,7 +356,7 @@ export class TravelMap {
           g.fillStyle = '#566166'; g.fillText(n, x + 6, y);
         }
       }
-    }
+    } else for (const t of this.tags) if (!t.islet && this.counts.get(t.a) > 1) this.badge(X(t.x), Y(t.y) - 16, 10, this.counts.get(t.a));
 
     if (this.trail.length) {   // 위치가 있는 사진을 찍은 순서대로 이은 선
       const pts = this.trail.map(p => this.px(p));
@@ -305,31 +365,44 @@ export class TravelMap {
       g.strokeStyle = '#7a3fa0'; g.lineWidth = 3; g.setLineDash([8, 7]); g.stroke(); g.setLineDash([]);
       for (const [x, y] of pts) { g.beginPath(); g.arc(x, y, 5, 0, 7); g.fillStyle = '#7a3fa0'; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.stroke(); }
     }
-    for (const c of this.rounds) this.round(c);
+    for (const c of this.rounds) this.photo(c);
     if (this.draft) { const [x, y] = this.px(this.draft); this.dot(x, y, 6, '#17323a'); }
   }
   dot(x, y, r, color) { const g = this.g; g.beginPath(); g.arc(x, y, r, 0, 7); g.fillStyle = color; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 2; g.stroke(); }
-  // 지역의 작은 점에서 원형 사진까지 이은 곡선 점선. 지역 이름을 가리지 않게 이름보다 먼저 그린다.
-  lead({ x, y, cx, cy, r, color }) {
-    const g = this.g, ex = cx + (Math.sign(x - cx) || 1) * (r + 3), dx = ex - x, bow = Math.abs(cy - y) < 24 ? -16 : 0;
-    const curve = () => { g.beginPath(); g.moveTo(x, y); g.bezierCurveTo(x + dx * 0.45, y + bow, x + dx * 0.5, cy + bow, ex, cy); };
+  // 지역의 작은 점에서 사진까지 이은 곡선 점선. 지역 이름을 가리지 않게 이름보다 먼저 그린다.
+  lead({ x, y, cx, cy, color }) {
+    const g = this.g, dx = cx - x, dy = cy - y, bow = dx < 0 ? 0.2 : -0.2;
+    const curve = () => { g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + dx / 2 - dy * bow, y + dy / 2 + dx * bow, cx, cy); };
     curve(); g.strokeStyle = 'rgb(255 255 255 / .9)'; g.lineWidth = 4; g.stroke();
-    curve(); g.strokeStyle = dark(color); g.lineWidth = 1.8; g.setLineDash([0.1, 5]); g.stroke(); g.setLineDash([]);
+    curve(); g.strokeStyle = dark(color); g.lineWidth = 2; g.setLineDash([0.1, 4.6]); g.stroke(); g.setLineDash([]);
     this.dot(x, y, 3.5, dark(color));
   }
-  // 흰 테두리의 동그란 사진. 같은 지역의 여행이 여럿이면 횟수를 붙인다.
-  round({ x, cx, cy, r, img, count }) {
-    const g = this.g, side = Math.sign(x - cx) || 1;
+  // 폴라로이드 사진. 여러 번 간 곳은 예전 사진을 뒤에 비스듬히 겹친다.
+  photo({ cx, cy, size, pics }) {
+    const g = this.g, d = devicePixelRatio || 1, a = size / 2;
+    pics.map((p, i) => [p, [0, 0.17, -0.14][i]]).reverse().forEach(([p, tilt]) => {
+      g.save();
+      g.translate(cx, cy); g.rotate(tilt);
+      g.shadowColor = 'rgb(23 50 58 / .32)'; g.shadowBlur = 7 * d; g.shadowOffsetY = 2 * d;
+      g.fillStyle = '#fff'; g.fillRect(-a - 4, -a - 8, size + 8, size + 16); g.shadowColor = 'transparent';
+      g.strokeStyle = '#d5dcde'; g.lineWidth = 0.6; g.strokeRect(-a - 4, -a - 8, size + 8, size + 16);
+      g.fillStyle = '#e3eaec'; g.fillRect(-a, -a - 4, size, size);
+      if (p.img) g.drawImage(p.img, -a, -a - 4, size, size);
+      g.restore();
+    });
+  }
+  // 여러 번 간 지역의 금빛 숫자
+  badge(x, y, r, n) {
+    const g = this.g, d = devicePixelRatio || 1, gold = g.createRadialGradient(x - r * 0.35, y - r * 0.5, r * 0.1, x, y, r * 1.05);
+    for (const [at, c] of [[0, '#fff9dc'], [0.35, '#f8da7c'], [0.75, '#dba632'], [1, '#a87312']]) gold.addColorStop(at, c);
     g.save();
-    g.shadowColor = 'rgb(23 50 58 / .35)'; g.shadowBlur = 8 * (devicePixelRatio || 1); g.shadowOffsetY = 2 * (devicePixelRatio || 1);
-    g.beginPath(); g.arc(cx, cy, r + 3, 0, 7); g.fillStyle = '#fff'; g.fill(); g.shadowColor = 'transparent';
-    g.beginPath(); g.arc(cx, cy, r, 0, 7); g.fillStyle = '#e8f0f2'; g.fill();
-    if (img) { g.save(); g.clip(); g.drawImage(img, cx - r, cy - r, r * 2, r * 2); g.restore(); }
-    if (count > 1) {
-      const bx = cx + side * r * 0.72, by = cy - r * 0.72;
-      this.dot(bx, by, 9, '#17323a');
-      g.fillStyle = '#fff'; g.font = `700 11px ${FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(count, bx, by + 0.5);
-    }
+    g.shadowColor = 'rgb(84 54 0 / .45)'; g.shadowBlur = 3 * d; g.shadowOffsetY = 1.2 * d;
+    g.beginPath(); g.arc(x, y, r, 0, 7); g.fillStyle = gold; g.fill(); g.shadowColor = 'transparent';
+    g.strokeStyle = '#94620d'; g.lineWidth = 0.7; g.stroke();
+    g.beginPath(); g.arc(x, y, r - 1.3, Math.PI * 1.12, Math.PI * 1.88); g.strokeStyle = 'rgb(255 255 255 / .85)'; g.lineWidth = 1; g.stroke();
+    g.font = `800 ${r * (n > 9 ? 1.1 : 1.4)}px ${FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = 'rgb(255 255 255 / .6)'; g.fillText(n, x, y + 1.3);
+    g.fillStyle = '#432900'; g.fillText(n, x, y + 0.6);
     g.restore();
   }
 }

@@ -29,7 +29,7 @@
   .v-trip #mapbox { height: 46svh; }
   .v-form #mapbox { height: 30svh; }
   #map { display: block; width: 100%; height: 100%; touch-action: none; }
-  .v-form #map { cursor: crosshair; }
+  .v-form #map, .v-pick #map { cursor: crosshair; }
   #tools { position: absolute; right: 12px; bottom: 26px; display: flex; gap: 6px; }
   #tools button, #detail { min-width: 46px; height: 46px; padding: 0 12px; border: 1px solid var(--coast); border-radius: 10px; background: #fff; font-size: 16px; }
   #detail { position: absolute; left: 12px; bottom: 26px; }
@@ -57,6 +57,12 @@
 
   .status { width: 100%; min-height: 44px; margin-top: 8px; padding: 8px 14px; border: 0; border-radius: 10px; background: #eaf2f4; text-align: left; font-size: 15px; font-variant-numeric: tabular-nums; }
   .status.bad { background: #fdeeea; color: #7d2415; }
+  .keep { position: sticky; z-index: 1; margin: 0 -20px; padding: 10px 20px; background: #fff; }
+  .keep.top { top: 0; }
+  .keep.bottom { bottom: 0; margin-top: 12px; }
+  .gold { display: inline-grid; place-items: center; min-width: 32px; height: 32px; padding: 0 7px; border: 1px solid #94620d; border-radius: 16px; vertical-align: 3px;
+    background: radial-gradient(circle at 34% 24%, #fff9dc, #f8da7c 38%, #dba632 78%, #b27c18); box-shadow: inset 0 1.5px 1px rgb(255 255 255 / .8), inset 0 -2px 3px rgb(122 78 0 / .4), 0 2px 5px rgb(84 54 0 / .35);
+    color: #432900; font-size: 17px; font-weight: 800; line-height: 1; letter-spacing: 0; text-shadow: 0 1px 0 rgb(255 255 255 / .6); }
   .year { margin: 24px 0 4px; }
   .row { display: flex; gap: 14px; align-items: center; width: 100%; padding: 12px 0; border: 0; border-bottom: 1px solid var(--rule); background: none; text-align: left; }
   .row img, .nothumb { flex: none; width: 76px; height: 76px; border-radius: 10px; object-fit: cover; background: #e8f0f2; }
@@ -89,8 +95,28 @@
   .field span { font-size: 15px; font-weight: 700; }
   .field input, .field textarea { width: 100%; min-width: 0; min-height: 52px; padding: 10px 12px; border: 1px solid #7f9aa2; border-radius: 10px; background: #fff; }
   .field ::placeholder { color: #6b838b; }
-  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .where { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 48px; margin-top: -12px; color: var(--soft); font-size: 15px; }
+  .where { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; margin-top: -8px; }
+  .where strong { font-size: 21px; }
+  .where .hint { flex-basis: 100%; color: var(--soft); font-size: 15px; }
+  .where .warnmark { color: var(--red); }
+  .period { width: 100%; min-height: 52px; padding: 10px 12px; border: 1px solid #7f9aa2; border-radius: 10px; background: #fff; text-align: left; font-variant-numeric: tabular-nums; }
+  .period.none { color: #6b838b; }
+  .period[aria-expanded=true] { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+  .cal { display: grid; gap: 10px; padding: 10px; border: 1px solid var(--rule); border-radius: 12px; }
+  .calbar { display: flex; align-items: center; }
+  .calbar strong { flex: 1; text-align: center; font-variant-numeric: tabular-nums; }
+  .nav { width: 44px; height: 44px; padding: 0; border: 0; border-radius: 10px; background: none; font-size: 24px; line-height: 1; }
+  .days { display: grid; grid-template-columns: repeat(7, 1fr); row-gap: 4px; text-align: center; font-variant-numeric: tabular-nums; }
+  .days .wd { color: var(--soft); font-size: 13px; font-weight: 400; }
+  .day { min-width: 0; height: 44px; padding: 0; border: 0; border-radius: 10px; background: none; }
+  .day.today { font-weight: 800; text-decoration: underline; text-underline-offset: 4px; }
+  .day.in { border-radius: 0; background: #d5e9ee; }
+  .day.from { border-radius: 10px 0 0 10px; }
+  .day.to { border-radius: 0 10px 10px 0; }
+  .day.from, .day.to { background: var(--ink); color: #fff; }
+  .day.from.to { border-radius: 10px; }
+  .nav:active, .day:active { background: #eaf2f4; color: var(--ink); }
+  .cal .primary:disabled { opacity: .4; }
   .form .date:empty { display: none; }
   .form .problem { margin: 0; }
   .secret { -webkit-text-security: disc; }
